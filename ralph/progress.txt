@@ -6,3 +6,34 @@ Started: (not yet run)
 > 只在重試某個故事時 grep 該故事的條目。值得傳下去的 learning 要寫進 patterns.md，不是這裡。
 
 ---
+
+## 2026-11-28 - US-104
+- 實作：track-a VirtualService 落地 CANARY-COMPLETE.md 3.4 的【修正】並移除 mesh
+  - retryOn 改 "reset,connect-failure,refused-stream"（拿掉 5xx）
+  - pilot-run 的同一個 match 物件加 uri: { prefix: /gui_epmmFormQuery }（AND）
+  - primary 移除 weight: 0 的 canary destination；default 加 timeout: 15s
+  - gateways 移除 mesh、hosts 移除內部 FQDN（使用者 2026-11-28 確認）
+  - CANARY-COMPLETE.md 3.4（YAML＋理由、reset 殘餘風險）、6.1（移除叢集內 curl 測法）、9.1 兩列同步
+  - CLAUDE.md「已知過時」清單移除 3.4 已修的項目
+  - track-a/base/ 屬低頻層：依 CANARY-COMPLETE 8.1 需單獨 stage 與額外簽核（已寫在 feat commit 訊息）
+- 檔案：canary-manual/track-a/base/03-virtualservice.yaml、canary-manual/CANARY-COMPLETE.md、scripts/validate.sh（新檢查 [12]）、CLAUDE.md
+- validate.sh [12]（VS_SCRIPT，5 個 aspect）：retry（黑名單＋整組等於目標、有 retries 沒 retryOn 也 FAIL）、
+  pilot-prefix（每個 match 物件都要 cookie＋uri.prefix，prefix 對照 TRACK_A_CONFIGMAPS 的 app.context-prefix，讀不到／彼此不一致 FAIL）、
+  primary-stable-only、default-timeout（等於 primary 的 timeout、是最後一條、沒有 match）、
+  no-mesh（gateways 不含 mesh 且非空；hosts 不含任何 destination.host 推出的內部 FQDN）
+- 反向測（全部 FAIL 在預期的那一項，還原後 ALL PASS 149）：retryOn 加 5xx／改成 503／拿掉 retryOn；
+  pilot prefix 改錯／uri 註解掉／拆成兩個 match（OR）；primary 加回 canary destination；default timeout 註解掉；
+  gateways 加回 mesh；hosts 加回內部 FQDN；兩份 CM 的 context-prefix 都改／只改 canary 一份／key 改名。
+  「# - mesh」註解掉的那一行維持 PASS（解析 YAML 而非 grep）。
+- Review 第 1 輪：Standards — hosts 內部 FQDN 沒有反向檢查（修：no-mesh 加 hosts 斷言）、CLAUDE.md 已知過時清單失真（修）、
+  多一個空行（修）；smell（aspect dispatch、pilot-prefix 重查 CM 一致性）判斷保留。
+  Spec — retryOn 只擋黑名單（修：要求整組等於目標）、註解說 reset 一定發生在送達前是錯的（Envoy reset 涵蓋 disconnect/read timeout；
+  修成殘餘風險，retryOn 照 spec 維持 reset）、「retry 不分 HTTP method」官方沒寫（改成「HTTPRetry 沒有依 method 過濾的欄位」）。
+- Review 第 2 輪：Spec 乾淨。Standards 提「整個 retries 區塊刪掉會溜過 retry 檢查」—— 判定不成立：Istio 預設 retry
+  （connect-failure,refused-stream,unavailable,cancelled,retriable-status-codes 且沒設 status code）不重試 5xx，
+  沒有重送 POST 的風險；3.4 的 default 規則本來就沒有 retries。未改動。
+- Committee：COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nits：pilot 的 prefix 沒有結尾斜線會比對到 /gui_epmmFormQueryX
+  （spec 與 3.4 就是這個值，記給之後的 PRD）；VS 註解的 403 要等 US-108 落地才成立；retries 整塊刪除只會從 3 次變 2 次（已複核 retry.go）。
+- 留給之後（不在本故事範圍）：pilot uri.prefix 無結尾斜線；US-108 落地前叢集內呼叫既不分軌也不被擋。
+- Learnings：已寫進 patterns.md 開頭的本 run 說明（區段位置、aspect 寫法、Istio 說法要可查證、目標集合斷言）。
+---

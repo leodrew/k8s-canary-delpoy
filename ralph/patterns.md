@@ -8,10 +8,14 @@
 
 ## Codebase Patterns
 
-> 目前的 run 是 ralph/guide-explainers：在 k8s-ecosystem-guide.md 的既有 Part **新增**說明（不是修正既有說法）。
-> 事實依據是 tasks/guide-explainers-ledger.md（E-001～E-030，沒有行號欄，插入位置看 spec 驗收條件）。
-> 這個 run 不動 manifest、不改 validate.sh；閘門是 [10]（guide yaml 可解析）與 [11]（VERIFIED_PARTS 的參考來源），
-> 內容正確性由 code-review 對照帳本把關。下面講 manifest／validate.sh 的條目是 repo 通用慣例，本 run 只在誤動 manifest 時才適用。
+> 目前的 run 是 ralph/go-live-blockers（US-104～US-109）：把上線阻擋項落地到 canary-manual/track-a/。
+> 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
+> - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
+> - 同一份 manifest 的多項斷言寫成一支 `XXX_SCRIPT` ＋ 第二個參數選 aspect、`for aspect in ...; do check ...`（見 [12] 的 `VS_SCRIPT`）；
+>   規則用 `name` 定位，找不到就 FAIL。期望值能從 ConfigMap 推的（如 `app.context-prefix`）就推，CM 清單傳 `"${TRACK_A_CONFIGMAPS[@]}"`。
+> - 寫 Istio/Envoy 行為的註解，review 會逐句對官方頁：只寫查得到的（例：說「HTTPRetry 沒有依 method 過濾的欄位」，不說「retry 不分 method」）。
+>   `retryOn: reset` 不是「送達前」才重試（Envoy：disconnect/reset/read timeout），已記為 3.4 的殘餘風險。
+> - 斷言除了擋黑名單，也要求「等於目標集合」，否則 `"503"` 之類的值會靜靜通過。
 
 
 - **This is NOT a code project.** `dev/k8s` holds Kubernetes/Istio YAML, shell scripts and
@@ -19,7 +23,7 @@
   The typecheck equivalent is `bash scripts/validate.sh` from the repo root, exit 0 = pass.
 
 - **A story that changes a manifest adds its own assertions to `scripts/validate.sh`, in the same commit.**
-  This is the most important rule in this repo (this run should not touch manifests at all). It is what keeps the script green at
+  This is the most important rule in this repo. It is what keeps the script green at
   every commit and what stops story N+3 from silently undoing story N. A story that changes a
   manifest but adds no check is not finished.
 
