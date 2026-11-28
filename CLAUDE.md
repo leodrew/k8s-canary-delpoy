@@ -32,7 +32,7 @@ bash scripts/validate.sh      # 或 npm run validate
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
 - **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、VirtualService；極少動）、`release/`（ConfigMap ＋ Deployment；每次
+  DestinationRule、VirtualService、stable 的 PDB；極少動）、`release/`（ConfigMap ＋ Deployment；每次
   發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
   ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。

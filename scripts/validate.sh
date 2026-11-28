@@ -2087,7 +2087,7 @@ for aspect in cookie-name ttl; do
 done
 
 # =============================================================================
-# 檢查 14：PodDisruptionBudget 只保護 stable，而且 drain 得動（3.9）
+# 檢查 14：PodDisruptionBudget 只保護 stable，而且 drain 得動（US-106，CANARY-COMPLETE.md 3.9）
 # =============================================================================
 # 這個檢查在防什麼：PDB 的三種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
 #   (a) selector 選不到 stable（stable 的 pod template labels 改了、selector 沒跟著改）
@@ -2150,7 +2150,7 @@ if (!pdb || !pdb.spec) {
 
 if (aspect === "selector") {
   if (pdb.apiVersion !== "policy/v1") {
-    fail(pdbFile + ": apiVersion = " + pdb.apiVersion + "，應該是 policy/v1（policy/v1beta1 自 1.25 起不再提供）");
+    fail(pdbFile + ": apiVersion = " + pdb.apiVersion + "，應該是 policy/v1（照 3.9）");
   }
   const ns = pdb.metadata && pdb.metadata.namespace;
   const depNs = stable.dep.metadata && stable.dep.metadata.namespace;
@@ -2233,6 +2233,7 @@ for (const f of depFiles) {
     if (l && l.version === "canary") canaries.push(l);
   }
 }
+// 跟 PDB_SCRIPT 一樣嚴格：canary 必須剛好一份，0 份或 2 份都無從對照
 if (canaries.length !== 1) {
   console.error("TRACK_A_DEPLOYMENTS 裡 pod template version: canary 的 Deployment 有 " + canaries.length + " 份（應該是 1），無從對照。");
   process.exit(1);

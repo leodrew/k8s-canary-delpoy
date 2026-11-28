@@ -32,14 +32,14 @@
 #
 # base/ 是低頻層：跟其他 base/ 檔案一樣單獨 stage、額外簽核（2.、8.1）。
 # =============================================================================
-apiVersion: policy/v1                    # policy/v1beta1 自 K8s 1.25 起不再提供
+apiVersion: policy/v1                    # 照 3.9
 kind: PodDisruptionBudget
 metadata:
   name: pmc-epmmformquerygui-stable-pdb
   namespace: ea-pmc                      # PDB 只選得到同 namespace 的 pod，要跟 Deployment 一致
 spec:
-  # 用整數不用百分比：stable 固定 2 個 pod，"1" 的意思最直接；
-  # 百分比在 replicas 變動時會被重新換算，讀的人得自己算。
+  # 用整數不用百分比：stable 固定 2 個 pod，"1" 的意思最直接，
+  # 讀的人不必自己把百分比換算成 pod 數。
   minAvailable: 1
   selector:
     matchLabels:
