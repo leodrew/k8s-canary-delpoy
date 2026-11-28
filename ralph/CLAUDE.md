@@ -19,6 +19,16 @@ You are an autonomous coding agent working on a software project.
 4. (Step 1 already picked the story.)
 5. Record the review base before touching anything: `BASE=$(git rev-parse HEAD)`. Write the SHA
    down — step 9 needs it, and it must be the commit *before* this story's first change.
+   **Exception — `ralph/.interrupted` exists:** the previous iteration was cut off by a usage limit
+   (`ralph.ps1` writes this marker, waits for the reset and re-runs the iteration). Then:
+   - take `BASE` from the marker's `base=` line, not from HEAD (HEAD may already include this story's
+     `feat:` commit from the cut-off attempt); if it says `base=unknown`, use the parent of the
+     story's first commit (`git log --oneline --grep '<Story ID>'`);
+   - run `git status` / `git diff` first: the working tree may hold that attempt's uncommitted work.
+     `story.js next` returns the same story — continue it rather than starting over, and keep or
+     discard each leftover change on its merits (never commit something you have not reviewed);
+   - delete the marker (`rm ralph/.interrupted`) once you have recorded `BASE`. It is git-ignored,
+     so it can never be committed, but a stale one would mislead the next iteration.
 6. If the PRD `description` names a spec file and a ledger, read the spec and the ledger rows whose
    IDs this story lists. Every change you make must trace to one of those rows; do not fix things
    the story does not list, even if you notice them — note them in `progress.txt` instead.

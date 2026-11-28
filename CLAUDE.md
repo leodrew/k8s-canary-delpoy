@@ -81,6 +81,18 @@ bash scripts/validate.sh      # 或 npm run validate
 
 - **跑法：** `.\ralph\ralph.ps1 --model <m> --effort <low|medium|high|xhigh|max> <最多幾輪>`；
   預設 tool 是 claude。先加 `--dry-run` 看組出來的指令（不封存、不動任何檔案）。
+  **用量上限會自動等：** iteration 的輸出結尾出現 `You've hit your … limit · resets <時間>`
+  （官方 errors 文件的措辭）時，腳本寫 `ralph/.interrupted`（帶 `base=` 給下一輪當 review BASE，
+  git-ignored）、等到 reset ＋ `--limit-margin-minutes`（預設 3）、再**重跑同一輪**——不算進
+  最多幾輪；等待期間阻止電腦睡眠，用牆上時鐘比對，所以睡眠喚醒後時間仍然對。看不懂 reset 時間就每
+  `--recheck-minutes`（預設 15）重試；單次等待超過 `--max-wait-hours`（預設 168）或連續
+  `--max-limit-hits`（預設 20）次就 exit 2。exit 0＝全部完成、1＝跑滿輪數、2＝放棄等待。
+  **官方文件沒有保證 `-p` 模式的確切輸出**（沒有專屬 exit code 或 JSON 欄位），所以第一次真的撞到上限時，
+  對照 log 裡印出的原始那一行；措辭改了就退回舊行為（那一輪被算掉）。偵測只看輸出最後 40 行，
+  代理在工作中引用這句話不會誤判。改這段邏輯後跑 `ralph\ralph.ps1 --self-test`（解析）與
+  `ralph\test-limit.ps1`（假 claude 端到端，約 1 分鐘）。`ralph.ps1` 必須維持純 ASCII
+  （PowerShell 5.1 以 ANSI 讀無 BOM 的 .ps1）；而 Edit 工具會把 `\uXXXX` 寫成實際字元，所以
+  非 ASCII 字元要用 `[char]0x...` 組。
 - **每輪都有 code-review**（`ralph/CLAUDE.md` 第 5、9 步）：開工先記 `BASE`，feat commit 之後
   以 `BASE` 為 fixed point 跑 `code-review`，有發現就 `fix:` commit 再 review，最多兩輪，
   修不完就寫進 `prd.json` 的 `notes`、`passes` 維持 false。

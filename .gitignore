@@ -12,6 +12,10 @@ desktop.ini
 tmp/
 *.log
 
+# ralph.ps1 在 iteration 被用量上限截斷時寫的標記（帶下一輪的 review BASE）。
+# 下一輪的代理讀完就刪（ralph/CLAUDE.md 第 5 步）；進了版控就會讓之後每一輪都以為自己是續跑。
+ralph/.interrupted
+
 # npm 相依套件。這個 repo 沒有要 build 任何東西，js-yaml 只是給
 # scripts/validate.sh 解析 manifest 用的；package-lock.json 有進版控，
 # 需要時在 repo root 跑 npm install 就會還原。
