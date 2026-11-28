@@ -60,6 +60,6 @@ spec:
   rules:
     - from:
         - source:
-            # 只有 ingress gateway。不可以寫 "*" 或任何萬用字元（等於全部放行）。
+            # 只有 ingress gateway。不可以寫 "*" 或任何萬用字元（"*" ＝任何經 mTLS 驗證的來源）。
             # !!! 這個值還沒跟實際環境確認，apply 前照 4.1 第 (5) 項查（見檔頭）!!!
             principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]

@@ -712,7 +712,7 @@ kubectl -n ea-pmc get peerauthentication,authorizationpolicy
 #     pod 層級：annotation sidecar.istio.io/rewriteAppHTTPProbers 不得是 "false"
 grep -n rewriteAppHTTPProbers track-a/release/2*-deployment-*.yaml || echo "  沒有覆寫（沿用全域設定）"
 #     全域：注入設定裡的 rewriteAppHTTPProbe 不得是 false
-kubectl -n istio-system get cm istio-sidecar-injector -o jsonpath='{.data.values}' | grep -o '"rewriteAppHTTPProbe":[a-z]*'
+kubectl -n istio-system get cm istio-sidecar-injector -o jsonpath='{.data.values}' | grep -o '"rewriteAppHTTPProbe": *[a-z]*'
 ```
 
 ### 4.2 套用順序
