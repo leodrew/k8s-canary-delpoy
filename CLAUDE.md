@@ -64,6 +64,10 @@ bash scripts/validate.sh      # 或 npm run validate
     3.4 的 VS【修正】（US-104，檢查 [12]）與 3.3 的 DR 親和 cookie `epmm-affinity`／
     `ttl ≥ session timeout`（US-105，檢查 [13]）已落地。**改 ConfigMap 的
     `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
+  - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`
+    （US-108，檢查 [16]）已寫好，但 **06 的 gateway principal 還是 B.3 的預設值、沒跟實際環境
+    確認**（PRD Open Question 1）—— 寫錯就是正式流量全部 403。拿到實際 SA／namespace 前
+    不要 apply `track-a/base/`；改 pod template labels 時 AP 的 selector 要同時選得到兩軌。
 
 ## Ralph 工作流（`ralph/`）
 

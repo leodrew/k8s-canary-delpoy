@@ -2448,6 +2448,205 @@ canary_sh_runtime() {
 }
 check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_sh_runtime
 
+# =============================================================================
+# [16] PeerAuthentication ＋ AuthorizationPolicy：只有 ingress gateway 進得來（US-108）
+#
+# 這個檢查在防什麼（CANARY-COMPLETE.md 附錄 B.3）：AuthorizationPolicy 的每一種
+# 壞法都【沒有症狀】—— 變寬的 policy 照樣「正常運作」，只是 namespace 內的任何
+# pod 又能繞過 gateway 與 cookie 閘門直接打 canary 或 actuator。
+#   ap-selector：selector 要同時選到 stable 與 canary 的 pod template。只選到 stable
+#     （例如加上 version: stable）時，最想擋的「直接打 canary」沒被擋；選不到任何一軌
+#     （labels 改了 selector 沒跟著改）時整份靜靜失效；拿掉 selector 則套用到整個
+#     namespace。期望值從 TRACK_A_DEPLOYMENTS 讀（以 pod template 的 version label
+#     分軌），不寫死 labels；namespace 也要跟 Deployment 一致。action 要明寫 ALLOW。
+#   ap-principals：每一條 rule 都要有 from、每一個 source 都要有非空的 principals，
+#     而且不得含 "*"。ALLOW policy 裡只要有一條 rule 比對得到任意來源（沒有 from、
+#     source 只寫 namespaces、principals 是 "*" 或 "*/ns/..."），整份就等於全部放行。
+#     principal 必須長成 <trust-domain>/ns/<ns>/sa/<sa>：值本身【無法】在這裡驗證
+#     （要看叢集，4.1 第 (5) 項），但至少擋得住寫成 SA 名稱、SPIFFE URI 之類一定比對不到的形狀。
+#   vs-no-mesh：VS 的 gateways 含 mesh（或空的＝只綁 mesh）就 FAIL。跟 [12] 的 no-mesh
+#     互相指向：mesh 內的呼叫會被這份 AP 一律 403，加回 mesh 之前要先改 AP。
+#   pa-mode：PeerAuthentication 的 mode（含 portLevelMtls）只能是 PERMISSIVE／STRICT。
+#     DISABLE 會讓 principals 永遠比對不到，連 gateway 都被 403；不寫 mode（UNSET）則是
+#     繼承上一層，這份檔案就不再代表任何決定。namespace 也要跟 Deployment 一致。
+# 兩份都要 apiVersion security.istio.io/v1（B.3；Istio < 1.22 改 v1beta1 時這裡一起改）。
+# 檔案不在、或找不到對應的 kind，一律 FAIL，不 skip。
+echo "== [16] PeerAuthentication ＋ AuthorizationPolicy：只允許 ingress gateway principal =="
+
+TRACK_A_PA="canary-manual/track-a/base/05-peerauthentication.yaml"
+TRACK_A_AP="canary-manual/track-a/base/06-authorizationpolicy.yaml"
+
+AUTHZ_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [paFile, apFile, vsFile, aspect, ...depFiles] = process.argv.slice(1);
+
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+function loadKind(file, kind) {
+  if (!fs.existsSync(file)) { console.error(file + " 不存在（B.3 的 " + kind + "）"); process.exit(1); }
+  const doc = y.loadAll(fs.readFileSync(file, "utf8")).filter(Boolean).find(d => d.kind === kind);
+  if (!doc || !doc.spec) { console.error(file + ": 找不到 kind: " + kind + " 或它沒有 spec"); process.exit(1); }
+  if (doc.apiVersion !== "security.istio.io/v1" && kind !== "VirtualService") {
+    console.error(file + ": apiVersion = " + doc.apiVersion + "，應該是 security.istio.io/v1（B.3）");
+    console.error("  Istio < 1.22 的叢集才改 v1beta1，那時連這項檢查一起改。");
+    process.exit(1);
+  }
+  return doc;
+}
+
+// --- 兩份 Deployment：以 pod template 的 version label 分軌（同 [14]）---
+function tracksOf() {
+  if (depFiles.length === 0) {
+    console.error("沒有收到任何 Deployment（TRACK_A_DEPLOYMENTS 是空的？），無從對照。");
+    process.exit(1);
+  }
+  const tracks = {};
+  for (const f of depFiles) {
+    for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+      if (d.kind !== "Deployment") continue;
+      const labels = d.spec && d.spec.template && d.spec.template.metadata
+        && d.spec.template.metadata.labels;
+      const v = labels && labels.version;
+      if (v !== "stable" && v !== "canary") {
+        fail(f + ": pod template 的 version label = " + JSON.stringify(v) + "，不是 stable／canary");
+        continue;
+      }
+      if (tracks[v]) { fail(f + ": 第二份 version: " + v + " 的 Deployment（另一份在 " + tracks[v].file + "）"); continue; }
+      tracks[v] = { file: f, labels, ns: d.metadata && d.metadata.namespace };
+    }
+  }
+  for (const v of ["stable", "canary"]) {
+    if (!tracks[v]) fail("TRACK_A_DEPLOYMENTS 裡找不到 pod template version: " + v + " 的 Deployment，無從對照。");
+  }
+  if (failed) process.exit(1);
+  return tracks;
+}
+function checkNs(file, obj, tracks) {
+  const ns = obj.metadata && obj.metadata.namespace;
+  for (const t of Object.values(tracks)) {
+    if (!ns || ns !== t.ns) {
+      fail(file + ": metadata.namespace = " + JSON.stringify(ns) + "，跟 " + t.file + " 的 "
+        + JSON.stringify(t.ns) + " 不同 —— 不同 namespace 就管不到這支 BFF。");
+    }
+  }
+}
+
+if (aspect === "ap-selector") {
+  const tracks = tracksOf();
+  const ap = loadKind(apFile, "AuthorizationPolicy");
+  checkNs(apFile, ap, tracks);
+  if (ap.spec.action !== "ALLOW") {
+    fail(apFile + ": spec.action = " + JSON.stringify(ap.spec.action) + "，應該明寫 ALLOW（B.3）。");
+  }
+  if (ap.spec.targetRef || ap.spec.targetRefs) {
+    fail(apFile + ": 用了 targetRef(s) —— 這項檢查只解讀 selector.matchLabels（B.3 的寫法）。");
+  }
+  const ml = ap.spec.selector && ap.spec.selector.matchLabels;
+  if (!ml || typeof ml !== "object" || Object.keys(ml).length === 0) {
+    fail(apFile + ": spec.selector.matchLabels 是空的或不存在 —— 沒有 selector 的 policy 套用到整個 namespace。",
+      "  要寫 app label，同時選到 stable 與 canary（B.3）。");
+    process.exit(1);
+  }
+  for (const v of ["stable", "canary"]) {
+    const t = tracks[v];
+    if (!Object.entries(ml).every(([k, val]) => t.labels[k] === val)) {
+      fail(apFile + ": selector " + JSON.stringify(ml) + " 選不到 " + t.file + "（" + v + "）的 pod template labels "
+        + JSON.stringify(t.labels),
+        v === "canary"
+          ? "  canary pod 沒被 policy 保護：namespace 內任何 pod 都能不帶 cookie 直接打 canary。"
+          : "  stable pod 沒被 policy 保護：namespace 內任何 pod 都能繞過 gateway 直接打 stable。",
+        "  selector 只用兩軌共有的 label（app），labels 改了要跟著改。");
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "ap-principals") {
+  const ap = loadKind(apFile, "AuthorizationPolicy");
+  const rules = ap.spec.rules;
+  if (!Array.isArray(rules) || rules.length === 0) {
+    // ALLOW ＋ 沒有 rules 等於什麼都不放行（連 gateway 都 403）；這裡一樣擋
+    fail(apFile + ": spec.rules 是空的 —— ALLOW policy 沒有規則就是全部拒絕，正式流量會全部 403。");
+    process.exit(1);
+  }
+  // principal 的形狀：<trust-domain>/ns/<namespace>/sa/<serviceaccount>
+  const SHAPE = /^[A-Za-z0-9.-]+\/ns\/[a-z0-9-]+\/sa\/[a-z0-9.-]+$/;
+  rules.forEach((r, i) => {
+    const where = apFile + ": rules[" + i + "]";
+    const from = r && r.from;
+    if (!Array.isArray(from) || from.length === 0) {
+      fail(where + " 沒有 from —— 這條規則比對得到任何來源，整份 policy 等於全部放行。");
+      return;
+    }
+    from.forEach((f, j) => {
+      const p = f && f.source && f.source.principals;
+      if (!Array.isArray(p) || p.length === 0) {
+        fail(where + ".from[" + j + "].source 沒有 principals —— 這個 source 不限定 gateway，",
+          "  多個 from 之間是 OR：只要一個 source 變寬，整份就變寬。");
+        return;
+      }
+      for (const v of p) {
+        if (typeof v !== "string" || v.includes("*")) {
+          fail(where + ".from[" + j + "] 的 principal " + JSON.stringify(v) + " 含萬用字元 * 或不是字串",
+            "  ALLOW policy 裡的萬用字元等於放行所有有 sidecar 的來源。只能寫 ingress gateway 的 principal（B.3）。");
+        } else if (!SHAPE.test(v)) {
+          fail(where + ".from[" + j + "] 的 principal " + JSON.stringify(v)
+            + " 不是 <trust-domain>/ns/<namespace>/sa/<serviceaccount> 的形狀",
+            "  形狀不對永遠比對不到 → 正式流量全部 403。實際值照 CANARY-COMPLETE.md 4.1 第 (5) 項查。");
+        }
+      }
+    });
+  });
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "vs-no-mesh") {
+  const vs = loadKind(vsFile, "VirtualService");
+  const gws = vs.spec.gateways;
+  if (!Array.isArray(gws) || gws.length === 0) {
+    fail(vsFile + ": spec.gateways 是空的 —— Istio 會把它當成只綁 mesh。");
+  } else if (gws.includes("mesh")) {
+    fail(vsFile + ": spec.gateways 含 mesh。");
+  }
+  if (failed) {
+    console.error("  " + apFile + " 只允許 ingress gateway 的 principal：mesh 內的呼叫一律 403，");
+    console.error("  VS 綁 mesh 等於替永遠進不來的呼叫者寫路由。要加回 mesh，先改那份 AuthorizationPolicy（3.4、B.3）。");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "pa-mode") {
+  const tracks = tracksOf();
+  const pa = loadKind(paFile, "PeerAuthentication");
+  checkNs(paFile, pa, tracks);
+  const OK = ["PERMISSIVE", "STRICT"];
+  const mode = pa.spec.mtls && pa.spec.mtls.mode;
+  if (!OK.includes(mode)) {
+    fail(paFile + ": spec.mtls.mode = " + JSON.stringify(mode) + "，只能是 PERMISSIVE 或 STRICT（B.3）。",
+      mode === "DISABLE"
+        ? "  DISABLE 關掉 mTLS：AuthorizationPolicy 的 principals 永遠比對不到，連 gateway 都 403。"
+        : "  不寫（UNSET）就是繼承上一層，這份檔案不再代表任何決定。");
+  }
+  const plm = pa.spec.portLevelMtls || {};
+  for (const [port, m] of Object.entries(plm)) {
+    const pm = m && m.mode;
+    if (!OK.includes(pm)) {
+      fail(paFile + ": portLevelMtls[" + port + "].mode = " + JSON.stringify(pm)
+        + " —— 這個 port 上的 principals 會比對不到（DISABLE）或不再代表任何決定，只能是 PERMISSIVE／STRICT。");
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("AUTHZ_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in ap-selector ap-principals vs-no-mesh pa-mode; do
+  check "authz $aspect" \
+    node -e "$AUTHZ_SCRIPT" "$TRACK_A_PA" "$TRACK_A_AP" "$TRACK_A_VS" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
+done
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then

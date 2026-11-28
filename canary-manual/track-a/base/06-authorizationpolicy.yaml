@@ -1,0 +1,64 @@
+# =============================================================================
+# base/ — AuthorizationPolicy（只允許 ingress gateway；CANARY-COMPLETE.md 附錄 B.3，US-108）
+#
+# 【這份在擋什麼】canary 的閘門是 VirtualService 的 cookie 規則，而 VS 只綁在
+#   ingress gateway 上（03-virtualservice.yaml 不含 mesh，3.4）。所以 namespace
+#   內任何一個 pod 只要直接打 Service 或 pod IP，就完全繞過了 gateway：
+#   想打 canary 就打 canary（不用 cookie、不用在 pilot 名單上），也能直接打
+#   actuator 之類只該在叢集內部看的路徑。這份 policy 讓 BFF 的 sidecar 只接受
+#   「來自 ingress gateway」的請求，其他來源一律 403。
+#
+# 【ALLOW 的語意】Istio 官方：workload 只要有任何一份 ALLOW policy，請求就必須
+#   比對到其中一份才放行，否則拒絕。所以這份不需要另寫一份 DENY。
+#   反過來說，下面任何一條規則一旦變寬（拿掉 from、principals 寫成 "*"、
+#   多加一個不帶 principals 的 source），就等於整份失效、所有來源都放行 ——
+#   而且不會有任何症狀。scripts/validate.sh 的檢查 [16] 擋這幾種寫法。
+#
+# 【principal 只有在 mTLS 上才有】官方對 principals 的說明："This field requires
+#   mTLS enabled"。gateway 與 BFF 都有 Envoy，Istio 的 auto mTLS 讓它們之間走 mTLS；
+#   05-peerauthentication.yaml 的 mode 不得是 DISABLE，否則連 gateway 都比對不到、
+#   正式流量全部 403。
+#
+# 【!!! principal 還沒有跟實際環境確認 !!!】（PRD Open Question 1）
+#   下面的值照 B.3 寫：istioctl 預設安裝的 gateway SA 是
+#   istio-ingressgateway-service-account、在 istio-system。但用 Helm 的
+#   gateway chart 安裝時 SA 跟 release 名稱走、namespace 也可能不是 istio-system，
+#   trust domain 也不一定是 cluster.local。【寫錯的後果是正式流量全部 403】——
+#   apply 之前一定要照 CANARY-COMPLETE.md 4.1 第 (5) 項查出實際的 SA 與 namespace，
+#   把這一行改成實際值。
+#
+# 【加回 VS 的 mesh 之前先改這份】mesh 內的呼叫方不是 gateway principal，
+#   會被這份一律 403；只把 mesh 加回 VS 等於替一群永遠進不來的呼叫者寫路由。
+#   檢查 [12] 與 [16] 都擋 VS 的 gateways 含 mesh。
+#
+# 【探針】kubelet 不是 mesh 內的 workload、沒有 principal。探針能通過是靠 Istio
+#   預設的 HTTP 探針改寫（由 sidecar 代為探測）。叢集或 pod 關掉這個改寫時，
+#   探針會被這份擋下、pod 永遠不 Ready（PRD Open Question 3）。
+#
+# 【stable 與 canary 共用同一個 ServiceAccount】（00-serviceaccount.yaml，B.3）
+#   所以 policy 無法用 principal 區分兩軌；selector 只用 app label，刻意同時
+#   選到兩軌 —— 漏掉 canary 的話，最想擋的「直接打 canary」反而沒被擋。
+#   檢查 [16] 從兩份 Deployment 的 pod template labels 對照 selector。
+#
+# apiVersion：security.istio.io/v1 需要 Istio ≥ 1.22；更舊的叢集改成
+#   security.istio.io/v1beta1（B.3：欄位完全相同）。
+#
+# base/ 是低頻層：跟其他 base/ 檔案一樣單獨 stage、額外簽核（2.、8.1）。
+# =============================================================================
+apiVersion: security.istio.io/v1        # Istio < 1.22 改 security.istio.io/v1beta1（見檔頭）
+kind: AuthorizationPolicy
+metadata:
+  name: pmc-epmmformquerygui-allow
+  namespace: ea-pmc                     # 要跟 Deployment 同 namespace；selector 只選同 namespace 的 pod
+spec:
+  selector:
+    matchLabels:
+      app: pmc-epmmformquerygui         # 只用 app：stable 與 canary 都要選到（見檔頭）；
+                                        # 不可以整段拿掉 selector —— 那會套用到整個 namespace
+  action: ALLOW                         # 明寫出來：有 ALLOW policy 時，沒比對到的請求一律拒絕
+  rules:
+    - from:
+        - source:
+            # 只有 ingress gateway。不可以寫 "*" 或任何萬用字元（等於全部放行）。
+            # !!! 這個值還沒跟實際環境確認，apply 前照 4.1 第 (5) 項查（見檔頭）!!!
+            principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]

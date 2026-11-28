@@ -67,7 +67,9 @@ track-a/
 │   ├── 01-service.yaml
 │   ├── 02-destinationrule.yaml
 │   ├── 03-virtualservice.yaml
-│   └── 04-poddisruptionbudget.yaml
+│   ├── 04-poddisruptionbudget.yaml
+│   ├── 05-peerauthentication.yaml     mTLS 模式（附錄 B.3）
+│   └── 06-authorizationpolicy.yaml    只允許 ingress gateway（附錄 B.3）
 ├── release/       變更頻率：每次發布              → 發布 pipeline
 │   ├── 10-configmap-stable.yaml
 │   ├── 11-configmap-canary.yaml
@@ -688,6 +690,21 @@ kubectl -n $NS get svc pmc-epmmformquerygui-svc -o jsonpath='{.spec.ports[0]}'; 
 kubectl apply --dry-run=server -f track-a/base/
 kubectl apply --dry-run=server -f track-a/release/
 kubectl apply --dry-run=server -f track-a/runtime/
+
+# (5) ingress gateway 的實際 ServiceAccount 與 namespace（附錄 B.3）
+#     track-a/base/06-authorizationpolicy.yaml 只允許 gateway 的 principal：
+#       <trust-domain>/ns/<gateway 的 namespace>/sa/<gateway 的 SA>
+#     檔案裡的值照 istioctl 預設安裝寫（istio-system / istio-ingressgateway-service-account）；
+#     Helm 的 gateway chart 跟 release 名稱與 namespace 走。寫錯 = 正式流量全部 403。
+#     先找出 gateway 在哪個 namespace、叫什麼（kubectl get deploy -A | grep -i gateway），再查它的 SA：
+kubectl -n istio-system get deploy istio-ingressgateway \
+  -o jsonpath='{.spec.template.spec.serviceAccountName}'; echo
+#     trust domain 不一定是 cluster.local：
+kubectl -n istio-system get cm istio -o jsonpath='{.data.mesh}' | grep -i trustDomain
+#     ea-pmc 是否已經有 namespace 層級的 PeerAuthentication／其他 AuthorizationPolicy？
+#     （05 的 name: default 會覆寫同名物件；既有、選得到這支 BFF 的 ALLOW policy
+#      只要比對到就放行 —— 它比 06 寬，06 就等於沒寫）
+kubectl -n ea-pmc get peerauthentication,authorizationpolicy
 ```
 
 ### 4.2 套用順序
@@ -1383,7 +1400,7 @@ metadata:
   namespace: ea-pmc
 spec:
   mtls:
-    mode: STRICT
+    mode: PERMISSIVE     # 先觀察再切 STRICT（見下方）；track-a/base/05-peerauthentication.yaml 寫了切換條件
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
