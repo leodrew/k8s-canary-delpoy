@@ -111,3 +111,16 @@ Started: (not yet run)
 - Committee: NOT run — AC says passes stays false until the user supplies the gateway SA (PRD Open Question 1). Blocker + next steps in notes.
 - Learnings: running an extracted XXX_SCRIPT as a file (node f.js args) shifts argv by one vs node -e; use node -e "$(cat f)".
 ---
+## 2026-11-29 - US-108 (finish: confirmed gateway principal)
+- Applied the user's 2026-11-29 answer (gateway in ea-pmc, SA default, trust domain cluster.local; nothing else calls the Service).
+- 06-authorizationpolicy.yaml: principal -> cluster.local/ns/ea-pmc/sa/default; removed "!!! 還沒確認 !!!"; header now says ea-pmc pods running as SA default share the gateway identity and are NOT blocked (AP effectively blocks other namespaces + the BFF's own SA).
+- CANARY-COMPLETE.md: 4.1 (5) rewritten (gateway may live in app namespace; generic lookup cmd), B.3 YAML principal + caveat paragraph; 3.4 and 5.x "一律 403" claims qualified. PRD Open Questions 1/2 marked answered. Root CLAUDE.md bullet updated.
+- validate.sh [16] ap-principals: replaced "principal ns != BFF ns" with "principal != BFF's own identity" derived from TRACK_A_DEPLOYMENTS serviceAccountName + namespace (FAIL if not derivable); added cross-check: 06 principals must equal the AuthorizationPolicy principals in CANARY-COMPLETE.md B.3 YAML (FAIL if B.3 YAML not found; lookup does not cross the next heading, column-0 YAML comments inside the fence OK).
+- Commits: 34660b9, 5b67e98, d52d53b.
+- Reverse tests (on copies in .rt/, all as expected): principal=cluster.local/ns/ea-pmc/sa/pmc-epmmformquerygui -> FAIL; "*" -> FAIL; canary Deployment without serviceAccountName -> FAIL; AP reverted to istio-system/istio-ingressgateway-service-account -> FAIL (B.3 mismatch); doc B.3 principal changed only -> FAIL; B.3 heading renamed -> FAIL; B.3 yaml block removed -> FAIL; "# note" column-0 comment inside B.3 fence -> PASS; restore -> PASS.
+- Review round 1 (BASE a15285e): Standards: revert to old default passed silently, stale "值本身無法驗證" comment, principal literal in ~6 places (shotgun, judgement). Spec: 06 still claimed mesh callers "一律 403". -> fixed in 5b67e98 (B.3 cross-check, comments).
+- Review round 2: remaining unqualified "一律 403" in validate.sh [12], 03-VS, CANARY-COMPLETE 3.4/5.x; split on "\n# " gave false FAIL on column-0 YAML comment; 06:20 line join. -> fixed in d52d53b.
+- COMMITTEE: PASS (3/3 approve, 0 vetoes), BASE 22a6719. Nits (not fixed): 4.1 (5) hard-codes `-n ea-pmc` in the lookup cmd; CLAUDE.md repo-map base/ list doesn't name 05/06; loadKind checks only the first AuthorizationPolicy doc in 06 (a second widening AP in the same file passes [16]); pa-mode doesn't assert the PA has no selector.
+- OPEN QUESTION FOR USER: 03-virtualservice.yaml still binds gateway istio-system/my-gateway, but the user's gateway is in ea-pmc — not decided, not changed.
+- Learnings: a heredoc'd node script turns `\n` in a JS regex into real newlines (patterns.md already warns); use Edit for regex. With gateway SA = default, "namespace != BFF ns" is the wrong invariant — derive BFF identity and forbid it instead.
+---
