@@ -352,6 +352,25 @@ ConfigMap 被寫壞了。改用環境變數傳值也救不了（環境變數的�
 重新安裝或更新 skill 會把那一行蓋回來，loop 的最後一個故事（retro）就會叫不到 skill ——
 更新 skill 之後記得檢查這兩份的 frontmatter。
 
+另有四份**手動複製**的社群 skill，**不在** `skills-lock.json` 裡（lock 的 `computedHash` 是
+skills CLI 自己的算法，手算對不上；寫一個假 hash 進去，CLI 可能會覆寫或報錯）。內容逐字未改，
+來源釘在 commit：
+
+| skill | 來源 repo @ commit | 路徑 |
+|---|---|---|
+| `istio-traffic-management` | wshobson/agents @ `47a5dbc` | `plugins/cloud-infrastructure/skills/istio-traffic-management` |
+| `gitops-workflows` | ahmedasmar/devops-claude-skills @ `1489c33` | `gitops-workflows/skills` |
+| `blue-green-deploy` | bagelhole/devops-security-agent-skills @ `2639af6` | `devops/release/blue-green-deploy` |
+| `implementing-service-mesh` | ancoleman/ai-design-components @ `d6b36cd` | `skills/implementing-service-mesh` |
+
+它們是**通用**建議，跟這個 repo 的規則衝突時一律以 `CANARY-COMPLETE.md` 與本檔為準。已知衝突：
+`blue-green-deploy` 的回滾腳本用 `kubectl rollout undo`（這裡禁止，見「改了 ConfigMap 的內容」一節）、
+以切換 Service selector 做藍綠（這裡靠 DR subset 與 `version` label）；
+`implementing-service-mesh/references/istio-patterns.md` 的 retry 範例含 `retryOn: 5xx`（3.4 的【修正】
+正是要拿掉它）；四份的 canary 範例都是
+權重分流（90/10），這裡正式流量的 canary 權重永遠是 0、pilot 靠 `canary=always` cookie。
+`gitops-workflows/scripts/*.py` 需要 python，這台機器跑不了。
+
 ## YAML 註解的密度
 
 這個 repo 的註解是用來解釋「為什麼」的，而且寫得很長。
