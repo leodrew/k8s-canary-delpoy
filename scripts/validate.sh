@@ -1643,6 +1643,205 @@ for part in ${VERIFIED_PARTS[@]+"${VERIFIED_PARTS[@]}"}; do
   check "guide-sources $part" node -e "$GUIDE_FENCE_JS$GUIDE_SOURCES_SCRIPT" "$GUIDE" "$part"
 done
 
+# =============================================================================
+# 檢查 12：track-a VirtualService 的四項【修正】（US-104，CANARY-COMPLETE.md 3.4）
+# =============================================================================
+# 為什麼要有這一項：
+#   VS 的每一個錯誤都不會讓 kubectl apply 失敗、也不會讓任何探針變紅 ——
+#   它們只在正式流量上才現形，而且症狀都不會指回這份檔案：
+#
+#     1. retryOn 含 5xx（或 gateway-error／retriable-4xx）。Istio 的 retry 不分
+#        HTTP method，失敗的 POST 表單會被重送最多 attempts 次 → 重複送單。
+#        後端看到的是「使用者送了三次」，沒有人會懷疑到路由設定。
+#     2. pilot 規則沒有路徑條件，或路徑條件跟 cookie 被拆成兩個 match 物件
+#        （OR 而不是 AND）。前者讓握有 cookie 的人在同 host 的任何 app 上都被送進
+#        這支 app 的 canary（跨 app 劫持）；後者更糟，等於把打到這支 app 的
+#        正式流量整包送進 canary。
+#     3. primary 規則裡又長回 canary destination。headers.response.set 是
+#        route 層級的，canary 回來的東西也會被貼上 x-app-track: stable ——
+#        一放量，SOP 唯一的驗證訊號就開始說謊。
+#     4. gateways 加回 mesh。使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh；
+#        內部呼叫改由 US-108 的 AuthorizationPolicy 擋在門外（一律 403）。
+#        只把 mesh 加回來、不改 AP，mesh 路由服務的是一群一律被 403 的呼叫者。
+#     （另外：catch-all 的 default 規則要有 timeout，且等於 primary 的 timeout ——
+#      Istio 的 HTTP 請求 timeout 預設關閉，漏掉就是那一條規則永不逾時。）
+#
+# 為什麼 pilot 的 uri.prefix 不寫死 /gui_epmmFormQuery：
+#   它跟 ConfigMap 的 app.context-prefix 是一組綁定的值 —— app 換了前綴，
+#   pilot 規則就再也比對不到任何請求，pilot 使用者靜靜地全部掉回 stable。
+#   所以從 TRACK_A_CONFIGMAPS 每一份讀出 context-prefix 來比；讀不到就 FAIL，
+#   不 skip（跳過等於改個 key 名字就能讓這項檢查消失）。
+#
+# 規則用 name 找（pilot-run / primary / default），找不到就 FAIL：
+#   改名也是一種讓檢查靜靜消失的方式。
+echo "== [12] VirtualService：retry 不含 5xx、pilot 限路徑、primary 無 canary、不綁 mesh =="
+
+TRACK_A_VS="canary-manual/track-a/base/03-virtualservice.yaml"
+
+VS_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [vsFile, aspect, ...cmFiles] = process.argv.slice(1);
+
+const vs = y.loadAll(fs.readFileSync(vsFile, "utf8")).filter(Boolean)
+  .find(d => d.kind === "VirtualService");
+if (!vs || !vs.spec || !Array.isArray(vs.spec.http)) {
+  console.error(vsFile + ": 找不到 kind: VirtualService 或它沒有 spec.http");
+  process.exit(1);
+}
+const http = vs.spec.http;
+function rule(name) {
+  const r = http.find(h => h && h.name === name);
+  if (!r) {
+    console.error(vsFile + ": 找不到 name: " + name + " 的 http 規則。");
+    console.error("  這項檢查靠規則名稱定位；改名時要一起改 validate.sh 的檢查 [12]。");
+    process.exit(1);
+  }
+  return r;
+}
+
+if (aspect === "retry") {
+  const FORBIDDEN = ["5xx", "gateway-error", "retriable-4xx"];
+  let failed = false;
+  http.forEach((h, i) => {
+    if (!h || !h.retries || h.retries.retryOn === undefined) return;
+    const list = String(h.retries.retryOn).split(",").map(s => s.trim());
+    const bad = list.filter(s => FORBIDDEN.includes(s));
+    if (bad.length) {
+      console.error(vsFile + ": http[" + i + "] (" + (h.name || "無名") + ") 的 retryOn 含 " + bad.join(", "));
+      console.error("  實際: " + h.retries.retryOn);
+      console.error("  Istio 的 retry 不分 HTTP method：這會讓失敗的 POST 被重送 → 重複送單。");
+      console.error("  只留連線層級的 reset,connect-failure,refused-stream。見 CANARY-COMPLETE.md 3.4。");
+      failed = true;
+    }
+  });
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "pilot-prefix") {
+  // 期望值：每一份 track-a ConfigMap 的 app.context-prefix（必須讀得到、而且彼此一致）
+  const prefixes = new Map();
+  for (const f of cmFiles) {
+    const cm = y.load(fs.readFileSync(f, "utf8"));
+    const raw = cm && cm.data && cm.data["application.yml"];
+    const app = typeof raw === "string" ? y.load(raw) : null;
+    const p = app && app.app && app.app["context-prefix"];
+    if (typeof p !== "string" || p === "") {
+      console.error(f + ": 讀不到 app.context-prefix，pilot 規則的 uri.prefix 無從對照。");
+      console.error("  （檢查 [3] 也會抓到這一項，先修那邊。）");
+      process.exit(1);
+    }
+    prefixes.set(f, p);
+  }
+  if (prefixes.size === 0) {
+    console.error("沒有收到任何 ConfigMap（TRACK_A_CONFIGMAPS 是空的？），pilot 的 uri.prefix 無從對照。");
+    process.exit(1);
+  }
+  const want = [...prefixes.values()][0];
+  if ([...prefixes.values()].some(p => p !== want)) {
+    console.error("track-a 的 ConfigMap 之間 app.context-prefix 不一致：");
+    for (const [f, p] of prefixes) console.error("  " + f + ": " + p);
+    process.exit(1);
+  }
+
+  const pilot = rule("pilot-run");
+  const matches = Array.isArray(pilot.match) ? pilot.match : [];
+  if (matches.length === 0) {
+    console.error(vsFile + ": pilot-run 沒有任何 match —— 那等於所有請求都進 canary。");
+    process.exit(1);
+  }
+  let failed = false;
+  matches.forEach((m, i) => {
+    const where = vsFile + ": pilot-run.match[" + i + "]";
+    const cookie = m && m.headers && m.headers.cookie;
+    const prefix = m && m.uri && m.uri.prefix;
+    if (!cookie) {
+      console.error(where + " 沒有 cookie 條件。");
+      console.error("  match 陣列的每一項之間是 OR：只要有一項沒有 cookie，打到那個路徑的");
+      console.error("  正式流量就全部進 canary。cookie 與 uri 必須寫在同一個 match 物件裡（AND）。");
+      failed = true;
+    }
+    if (prefix === undefined) {
+      console.error(where + " 沒有 uri.prefix 條件。");
+      console.error("  握有 canary=always cookie 的人，在同 host 的【任何路徑】上都會被送進這支 app");
+      console.error("  的 canary（跨 app 劫持）。見 CANARY-COMPLETE.md 3.4。");
+      failed = true;
+    } else if (prefix !== want) {
+      console.error(where + " 的 uri.prefix 跟 ConfigMap 的 app.context-prefix 對不上");
+      console.error("  期望: " + want + "（推自 " + [...prefixes.keys()].join("、") + "）");
+      console.error("  實際: " + prefix);
+      console.error("  對不上時 pilot 規則比對不到任何請求，pilot 使用者靜靜地全部掉回 stable。");
+      failed = true;
+    }
+  });
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "primary-stable-only") {
+  const primary = rule("primary");
+  const dests = (primary.route || []).map(r => r && r.destination).filter(Boolean);
+  const subsets = dests.map(d => d.subset);
+  if (subsets.length !== 1 || subsets[0] !== "stable") {
+    console.error(vsFile + ": primary 規則的 destination subset 應該只有 stable 一個");
+    console.error("  實際: [" + subsets.join(", ") + "]");
+    console.error("  headers.response.set 是 route 層級的：canary 回來的東西也會被貼上");
+    console.error("  x-app-track: stable，一放量 SOP 唯一的驗證訊號就開始說謊。");
+    console.error("  正式流量的 canary 權重永遠是 0 —— 所以根本不放 canary destination。見 3.4。");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+if (aspect === "default-timeout") {
+  const def = rule("default");
+  const primary = rule("primary");
+  if (def.match !== undefined) {
+    console.error(vsFile + ": default 規則有 match —— 它應該是沒有 match 的 catch-all。");
+    process.exit(1);
+  }
+  if (http[http.length - 1] !== def) {
+    console.error(vsFile + ": default（catch-all）不是最後一條規則；它後面的規則永遠不會被執行。");
+    process.exit(1);
+  }
+  if (typeof primary.timeout !== "string") {
+    console.error(vsFile + ": primary 規則沒有 timeout，default 的 timeout 無從對照。");
+    process.exit(1);
+  }
+  if (def.timeout !== primary.timeout) {
+    console.error(vsFile + ": default 規則的 timeout 應該等於 primary 的 (" + primary.timeout + ")");
+    console.error("  實際: " + def.timeout);
+    console.error("  Istio 的 HTTP 請求 timeout 預設關閉：漏掉就是 catch-all 永不逾時。");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+if (aspect === "no-mesh") {
+  const gws = (vs.spec.gateways || []).map(String);
+  if (gws.includes("mesh")) {
+    console.error(vsFile + ": spec.gateways 含 mesh");
+    console.error("  使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh（CANARY-COMPLETE.md 3.4）。");
+    console.error("  內部呼叫改由 US-108 的 AuthorizationPolicy（只允許 ingress gateway 的");
+    console.error("  principal）擋在門外。要加回 mesh，【先】改那份 AuthorizationPolicy ——");
+    console.error("  否則 mesh 內呼叫一律 403，加回來的 mesh 路由等於沒用。");
+    process.exit(1);
+  }
+  if (gws.length === 0) {
+    console.error(vsFile + ": spec.gateways 是空的 —— Istio 會把它當成只綁 mesh，");
+    console.error("  gateway 進來的流量就完全不套用這份 VS。");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+console.error("VS_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in retry pilot-prefix primary-stable-only default-timeout no-mesh; do
+  check "virtualservice $aspect" \
+    node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
+done
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then

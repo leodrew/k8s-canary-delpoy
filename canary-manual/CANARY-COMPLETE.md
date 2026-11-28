@@ -228,11 +228,9 @@ Spring 會退回預設的 `JSESSIONID` —— 正好就是舊設定裡叫 Envoy 
 ```yaml
 spec:
   hosts:
-    - myapp.example.com
-    - pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local   # 內部呼叫也要納管
+    - myapp.example.com           # 【修正】不再列內部 FQDN，理由見下方
   gateways:
-    - istio-system/my-gateway
-    - mesh                        # 必要：寫了 gateway 就不含 mesh，要顯式加回來
+    - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
   http:
     # ===== 規則 1：pilot run —— 必須排第一（first-match-wins）=====
     - name: pilot-run
@@ -284,7 +282,18 @@ spec:
       timeout: 15s                              # 【修正】原本沒有 timeout
 ```
 
-三個修正的理由：
+修正的理由：
+
+**`【修正】` `gateways` 拿掉 `mesh`、`hosts` 拿掉內部 FQDN。**
+原本的寫法是「寫了 gateway 就不含 mesh，要顯式加回來」，用意是讓 mesh 內部對
+`pmc-epmmformquerygui-svc` 的呼叫也套用這裡的路由，否則內部呼叫會在 stable 和
+canary 的 pod 之間隨機分配。那個風險是真的，但使用者 2026-11-28 確認公司叢集的
+VirtualService 都沒有綁 `mesh` —— 沒有任何 mesh 內的呼叫需要靠這支 VS 分軌。
+所以解法改成**讓內部呼叫根本進不來**：附錄 B.3 的 AuthorizationPolicy（US-108 落地）只允許
+ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫一律 403，自然也不會
+「隨機打到 canary」；VS 只負責 gateway 進來的流量。反過來說，**要加回 `mesh`
+之前必須先改那份 AuthorizationPolicy**，否則 mesh 內呼叫照樣一律 403。
+
 
 **`【修正】` 規則 1 加 `uri: prefix: /gui_epmmFormQuery`。**
 原本規則 1 只比對 cookie，沒有路徑條件。這代表握有 cookie 的人，對
@@ -810,20 +819,15 @@ curl -sS -o /dev/null -D - "$URL" | grep -iE 'cache-control|etag'
 #         有 ETag，沒有 Last-Modified
 ```
 
-從 cluster 內部測（排除 gateway 因素）：
+**不要從 cluster 內部（`kubectl run curl ... http://pmc-epmmformquerygui-svc:8080/...`）測路由。**
+3.4 的 VirtualService 不綁 `mesh`，內部呼叫本來就不套用這裡的路由規則；附錄 B.3 的
+AuthorizationPolicy 落地之後，內部呼叫更是一律 403。那個測法拿到的結果跟分軌是否正常無關。
 
-```bash
-kubectl -n ea-pmc run curl-$$ --rm -i --restart=Never --image=curlimages/curl:8.5.0 -- sh -c "
-  curl -sS -o /dev/null -D - http://pmc-epmmformquerygui-svc:8080/gui_epmmFormQuery/ | grep -i x-app-track
-  curl -sS -o /dev/null -D - -H 'Cookie: canary=always' http://pmc-epmmformquerygui-svc:8080/gui_epmmFormQuery/ | grep -i x-app-track
-"
-```
+上面 1、2 兩次都是 stable、或完全沒有 header，最可能的三個原因：
 
-兩次都是 stable、或完全沒有 header，最可能的三個原因：
-
-1. VirtualService 的 `gateways` 沒有包含 `mesh`（內部呼叫繞過所有路由規則）
+1. VirtualService 的 `gateways` 沒有列到請求實際進來的那個 gateway，或 `hosts` 沒有對上 `URL` 的 host
 2. Service 的 port 沒有 `name: http` / `appProtocol: http`（Istio 用 L4 處理，L7 的 cookie 比對失效）
-3. cookie 規則沒有排在 `http[]` 的第一條
+3. cookie 規則沒有排在 `http[]` 的第一條，或它的 `uri.prefix` 跟 `URL` 的路徑對不上
 
 ### 6.2 第 ② 層：BFF 決策正常嗎
 
@@ -1021,8 +1025,8 @@ kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.app
 | 探針全綠但 app 是壞的 | ③ | 探針打到需要認證的路徑，回 302，kubelet 當成功 | 見 3.6 的警告；`curl -o /dev/null -D - <probe path>` 看實際 status |
 | 大量 503，`response_flags=UH` | ① | subset 沒有 endpoint（`replicas: 0`、label 對不上） | `kubectl get endpoints`、`istioctl proxy-config endpoint` |
 | 503，`response_flags=NC` | ① | VirtualService 的 `subset` 名稱打錯，或 DR 的 `host` 跟 VS 對不上 | `istioctl proxy-config cluster` |
-| 帶了 cookie 還是進 stable | ① | ①VS 沒有 `mesh` ②Service port 缺 `name`/`appProtocol` ③cookie 規則不在第一條 | 6.1 的三項檢查 |
-| 內部呼叫隨機打到 canary | ① | VS 的 `gateways` 沒有 `mesh`，或 `hosts` 沒列內部 FQDN | 看 `03-virtualservice.yaml` 的 `gateways` |
+| 帶了 cookie 還是進 stable | ① | ①VS 的 `gateways`／`hosts` 對不上請求進來的 gateway 與 host ②Service port 缺 `name`/`appProtocol` ③cookie 規則不在第一條，或 `uri.prefix` 對不上路徑 | 6.1 的三項檢查 |
+| 內部呼叫打得到 BFF（沒被 403），而且隨機落在 stable／canary | ① | VS 刻意不綁 `mesh`（3.4），內部呼叫本來就不分軌；擋它的是附錄 B.3 的 AuthorizationPolicy —— 它沒套用或 selector 對不上 | `kubectl -n ea-pmc get authorizationpolicy`；**不要**把 `mesh` 加回 VS（3.4） |
 | 在名單裡卻進不了 canary | ② | 名單沒讀到 / 用了 `sub` 而不是 `preferred_username` / 使用者沒重新登入 | `grep 'roster reloaded'` |
 | pilot 使用者被踢來踢去 | ② | 兩軌讀到的名單不一致（reload 時間差） | 等 90 秒；仍如此就確認兩個 Deployment 都掛了 `canary-pilot` volume |
 | 剛登入完又被要求登入 | ② | 跨軌切換會重新認證一次；那一刻 Keycloak SSO session 剛好過期 | 重登即可，非故障 |

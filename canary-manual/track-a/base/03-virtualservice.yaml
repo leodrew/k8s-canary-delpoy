@@ -2,18 +2,25 @@
 # Track A — VirtualService（整套機制的核心）
 #
 # 設計重點：
-#   1. 帶 canary=always cookie 的請求 → 100% 進 canary
-#   2. 其他所有請求               → 100% 進 stable
-#   3. 正式流量的權重永遠是 stable 100 / canary 0
+#   1. 帶 canary=always cookie、且路徑在這支 app 底下的請求 → 100% 進 canary
+#   2. 其他所有請求                                         → 100% 進 stable
+#   3. 正式流量的 route 只有 stable 一個 destination，canary 根本不在裡面
 #      → pilot run 期間對正式使用者「零風險」，因為沒有任何正式流量進 canary
 #
 # 【順序決定一切】match 是 first-match-wins，cookie 規則一定要放在最前面。
 #                 放在後面的話永遠不會被執行到（見 guide Part 6.6 踩雷 2）。
 #
-# 【gateways 一定要有 mesh】否則 cluster 內部呼叫這個 Service 時完全不套用
-#                 這裡的路由規則，會在 stable 和 canary 的 pod 之間隨機分配
-#                 —— 內部呼叫會意外打到未經驗證的 canary。
-#                 （這也是 guide Part 9 發現 3 要修的項目）
+# 【gateways 不含 mesh、hosts 不列內部 FQDN】（US-104，CANARY-COMPLETE.md 3.4）
+#   這支 VS 只納管「經過 ingress gateway 進來的」流量。使用者 2026-11-28 確認：
+#   公司叢集的 VirtualService 都沒有綁 mesh，也就是沒有 mesh 內的呼叫需要靠
+#   這裡的路由規則分軌。
+#   舊版說「一定要有 mesh，否則內部呼叫會隨機打到 canary」—— 那個風險是真的，
+#   但解法不是讓 VS 去管內部呼叫，而是【內部呼叫根本不該進得來】：
+#   US-108 要新增的 AuthorizationPolicy 只允許 ingress gateway 的 principal
+#   打 BFF，繞過 gateway 的呼叫一律 403，自然也不會「隨機打到 canary」。
+#   要加回 mesh 之前，先改那份 AuthorizationPolicy —— 否則 mesh 內的呼叫照樣
+#   一律 403，加回來的 mesh 路由等於沒用。scripts/validate.sh 的檢查 [12]
+#   擋的是 gateways 裡出現 mesh，FAIL 訊息會提醒這一點。
 # =============================================================================
 apiVersion: networking.istio.io/v1
 kind: VirtualService
@@ -22,11 +29,9 @@ metadata:
   namespace: ea-pmc
 spec:
   hosts:
-    - myapp.example.com                                     # 外部進來的 host
-    - pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local     # mesh 內部呼叫的 host
+    - myapp.example.com                                     # 外部進來的 host（唯一一個，見上方說明）
   gateways:
-    - istio-system/my-gateway
-    - mesh                                                  # 必要，見上方說明
+    - istio-system/my-gateway                               # 不含 mesh，見上方說明
 
   http:
     # =========================================================================
@@ -34,11 +39,22 @@ spec:
     # =========================================================================
     - name: pilot-run
       match:
+        # cookie 與 uri 寫在【同一個】match 物件裡 = AND。
+        # 拆成兩個 "- " 項目就變成 OR：任何帶 cookie 的請求（不論路徑）、
+        # 加上任何打到這支 app 的請求（不論有沒有 cookie）全部進 canary ——
+        # 那等於把正式流量整包送進 canary。
         - headers:
             cookie:
               # 精準比對 canary=always 這個 cookie。
               # 用完整的分隔符比對，避免誤中 xcanary=always 之類的名稱。
               regex: "^(.*;\\s*)?canary=always(\\s*;.*)?$"
+          # 【修正】原本只比對 cookie、沒有路徑條件：握有 cookie 的人對
+          # myapp.example.com 上【任何路徑】的請求都會被送進【這支 app】的 canary
+          # —— 包含同 host 的 FormEdit / FormRender。cookie 的 Path 已經縮到
+          # /gui_epmmFormQuery，所以今天瀏覽器不會把它送到別的路徑；但一旦有人把
+          # cookie path 改回 /，就變成跨 app 劫持。這一行是路由層自己的護欄。
+          # 值必須等於 ConfigMap 的 app.context-prefix（檢查 [12] 拿兩邊互相對照）。
+          uri: { prefix: /gui_epmmFormQuery }
       route:
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
@@ -55,7 +71,11 @@ spec:
       retries:
         attempts: 3
         perTryTimeout: 4s
-        retryOn: "5xx,reset,connect-failure"
+        # 【修正】拿掉 5xx。Istio 的 retry【不分 HTTP method】：5xx 會讓一個
+        # 失敗的 POST 表單最多被重送 3 次 —— 後端已經寫進去一次、只是回應時
+        # 出錯，使用者就拿到 3 筆重複的單。只留連線層級的重試才安全：
+        # 這三種失敗都發生在請求送到 app 之前，重送不會有重複的副作用。
+        retryOn: "reset,connect-failure,refused-stream"
 
     # =========================================================================
     # 規則 2：正式流量 —— 全部走 stable
@@ -65,18 +85,17 @@ spec:
         - uri: { prefix: /gui_epmmFormQuery/ }
         - uri: { exact: /gui_epmmFormQuery }
       route:
+        # 【修正】只有 stable 一個 destination。原本還掛著一個 weight: 0 的
+        # canary destination，問題在 headers.response.set 是【route 層級】的：
+        # 兩個 destination 回來的東西都會被貼上 x-app-track: stable。今天 weight
+        # 是 0 看不出來，但任何人一放量，SOP 唯一的驗證訊號就開始說謊。
+        # 這套機制的定位是「不做百分比分流」，所以不留那個引誘人去改的欄位 ——
+        # 真要放量時再加回來，並同時把 header 改成由 app 依 APP_TRACK 自己發。
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
             subset: stable
             port:
               number: 8080
-          weight: 100                # pilot run 期間永遠是 100
-        - destination:
-            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: canary
-            port:
-              number: 8080
-          weight: 0                  # 永遠是 0；要漸進放量才改這兩個數字
       headers:
         response:
           set:
@@ -85,7 +104,7 @@ spec:
       retries:
         attempts: 3
         perTryTimeout: 4s
-        retryOn: "5xx,reset,connect-failure"
+        retryOn: "reset,connect-failure,refused-stream"   # 不含 5xx，理由同規則 1
 
     # =========================================================================
     # 規則 3：預設路由（沒有 match = 全部命中，一定放最後）
@@ -97,3 +116,8 @@ spec:
             subset: stable
             port:
               number: 8080
+      # 【修正】原本沒有 timeout。規則 1、2 都有 15s，唯獨 catch-all 沒有 ——
+      # Istio 的 HTTP 請求 timeout 預設是關閉的，所以這條規則接住的請求一旦
+      # 後端卡住，連線就一直掛著，跟另外兩條的行為不一致。
+      # 檢查 [12] 要求它等於 primary 的 timeout。
+      timeout: 15s
