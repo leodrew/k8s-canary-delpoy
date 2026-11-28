@@ -1103,7 +1103,7 @@ kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.app
 | 9 | **探針目前無條件通過** | app 壞掉偵測不到 | 見 3.6，等後端補 permitAll |
 | 10 | **`ExternalPageController` 前綴漂移** | controller 在 `/page/**`，但 permitAll、`accessDeniedPage`、`post-logout-redirect-uri` 都指向 `/gui_epmmFormQuery/page/**` → **登出落地頁與拒絕存取頁 404** | 後端待修 |
 | 11 | **Track B（Argo Rollouts）沒有跟上** | `20-rollout.yaml` 沒有 `APP_TRACK` / `APP_CANARY_ENABLED` / 名單掛載，`10-configmap` 還被截斷 | 自動分流在 Track B 跑不起來。**要嘛補齊，要嘛把 track-b 標成不維護** |
-| 12 | **`scripts/canary.sh` 與 `README.md` 仍在教 `replicas: 0`** | 照著做就會製造 8.2 的 outage | 待修；在那之前不要用那個腳本的 `rollback` / `promote` |
+| 12 | **`README.md` 仍在教 `replicas: 0`；`scripts/canary.sh` 的 `deploy` / `cleanup` 仍假設版本化 ConfigMap** | 照著做就會製造 8.2 的 outage；deploy/cleanup 對不上固定名稱的 `-stable`／`-canary` ConfigMap | 兩者都掛「已被取代」橫幅。canary.sh 的 `promote` / `rollback` / `undo` 已停用（只印原因並 exit 1，validate.sh 檢查 [15]）；`deploy` / `cleanup` 待完整改寫，在那之前不要用 |
 | 13 | **死掉的設定** | `app.cors.*`（沒有程式讀）、`app.test-endpoints.enabled`（沒有程式讀）、`app.silent-auth.enabled`（沒有程式讀）、`/gui_epmmFormQuery/rs/gui/ping`（permitAll 但沒有 controller） | 出事時會有人去改它們然後往錯方向查 |
 
 ---

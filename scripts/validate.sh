@@ -2305,26 +2305,35 @@ if (!fs.existsSync(file)) { console.error(file + " 不存在 —— 被搬走或
 const src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 
 // --- 剝掉註解：認得單引號、雙引號、反斜線跳脫；# 只有在引號外且位於字首時才是註解 ---
-let code = "", q = null;
+// code = 剝掉註解後的內容；mask = 同長度，但引號內與跳脫字元換成空白（換行保留）。
+// 找函式定義與配對大括號一律看 mask：否則 echo "}" 會讓函式本體提早結束，
+// 後面的 kubectl 就不在「本體」裡了（review 實測過的假 PASS）。
+let code = "", mask = "", q = null;
+const put = (t, hide) => { code += t; mask += hide ? t.replace(/[^\n]/g, " ") : t; };
 for (let i = 0; i < src.length; i++) {
   const c = src[i];
-  if (q === "\x27") { code += c; if (c === "\x27") q = null; continue; }
-  if (c === "\\") { code += c + (src[i + 1] || ""); i++; continue; }
-  if (q === "\"") { code += c; if (c === "\"") q = null; continue; }
-  if (c === "\x27" || c === "\"") { q = c; code += c; continue; }
+  if (q === "\x27") { put(c, true); if (c === "\x27") q = null; continue; }
+  if (c === "\\") { put(c + (src[i + 1] || ""), true); i++; continue; }
+  if (q === "\"") { put(c, true); if (c === "\"") q = null; continue; }
+  if (c === "\x27" || c === "\"") { q = c; put(c, true); continue; }
   if (c === "#" && (i === 0 || /[\s;|&(]/.test(src[i - 1]))) {
     while (i < src.length && src[i] !== "\n") i++;
-    code += "\n";
+    put("\n", false);
     continue;
   }
-  code += c;
+  put(c, false);
 }
 
 if (aspect === "no-rollout-undo") {
+  // 比對前先拿掉引號與反斜線：rollout "undo"、rollout \x27undo\x27、rollout 反斜線換行 undo
+  // 在 shell 裡都等於 rollout undo。
   const lines = code.split("\n");
+  const norm = t => t.replace(/["\x27\\]/g, "");
   const bad = [];
-  lines.forEach((l, i) => { if (/\brollout(\s|\\\n)+undo\b/.test(l + "\n" + (lines[i + 1] || ""))
-    && /\brollout\b/.test(l)) bad.push((i + 1) + ": " + l.trim()); });
+  lines.forEach((l, i) => {
+    if (/\brollout\b/.test(norm(l)) && /\brollout\s+undo\b/.test(norm(l + "\n" + (lines[i + 1] || ""))))
+      bad.push((i + 1) + ": " + l.trim());
+  });
   if (bad.length) {
     console.error(file + ": 可執行的內容出現 rollout undo（註解已排除）：");
     for (const b of bad) console.error("  " + b);
@@ -2336,15 +2345,16 @@ if (aspect === "no-rollout-undo") {
 }
 
 if (aspect === "disabled-cmds") {
-  // 函式定義：name() { ... } 或 function name { ... }；本體用大括號配對切出來
+  // 函式定義：name() { ... }、name ( ) 換行再 { ... }、function name { ... }；
+  // 定義與大括號配對都在 mask 上找（引號內的 { } 不算），本體從 code 切出來
   const funcs = {};
-  const re = /^[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\(\))?[ \t]*\{/gm;
+  const re = /^[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\([ \t]*\))?\s*\{/gm;
   let m;
-  while ((m = re.exec(code))) {
-    if (!/\(\)/.test(m[0]) && !/^\s*function/.test(m[0])) continue;
+  while ((m = re.exec(mask))) {
+    if (!/\([ \t]*\)/.test(m[0]) && !/^\s*function/.test(m[0])) continue;
     let depth = 1, j = re.lastIndex;
-    for (; j < code.length && depth > 0; j++) {
-      if (code[j] === "{") depth++; else if (code[j] === "}") depth--;
+    for (; j < mask.length && depth > 0; j++) {
+      if (mask[j] === "{") depth++; else if (mask[j] === "}") depth--;
     }
     funcs[m[1]] = code.slice(re.lastIndex, j - 1);
   }
@@ -2427,7 +2437,9 @@ canary_sh_runtime() {
       rm -f "$dir/called"
     fi
     case "$out" in
-      *已停用*CANARY-COMPLETE.md*) ;;
+      # 比對完整的「這個動作已停用：」—— 用法說明（*) 分支）也含「【已停用】…CANARY-COMPLETE.md」，
+      # 分派分支被刪掉時落到用法說明一樣 exit 1，寬鬆的比對會讓這項照樣 PASS。
+      *這個動作已停用：*CANARY-COMPLETE.md*) ;;
       *) echo "$sub：輸出沒有「這個動作已停用：…；請照 CANARY-COMPLETE.md <章節>」：$out"; failed=1 ;;
     esac
   done

@@ -16,7 +16,7 @@
 #   這個停用由 scripts/validate.sh 的檢查 [15] 擋住被改回去。
 # =============================================================================
 # ⚠ 這個腳本需要 kubectl 的 patch / scale 權限。
-#   如果你的 CD 只能 kubectl apply，用不到這個腳本 —— 改看 ../SOP-apply-only.md。
+#   （SOP-apply-only.md 也已被取代；只能 kubectl apply 的 CD 照 CANARY-COMPLETE.md 第 5 章。）
 # =============================================================================
 # Track A 的 canary 操作腳本（不需要 Argo Rollouts）
 #
@@ -125,7 +125,8 @@ cmd_verify() {
 
   echo ""
   echo "兩次都是 stable、或完全沒有 header 的話，最可能的原因："
-  echo "  1. VirtualService 的 gateways 沒有包含 mesh（見 guide 14.6）"
+  echo "  1. 這個指令本身就是從叢集內打的：3.4 的 VirtualService 不綁 mesh，內部呼叫不套用 cookie 路由 ——"
+  echo "     兩次都是 stable 不代表分軌壞了；改照 CANARY-COMPLETE.md 6.1 從 gateway 外面測"
   echo "  2. Service 的 port 沒有 name: http / appProtocol: http（L7 功能沒啟用）"
   echo "  3. cookie 規則沒有放在 VirtualService 的 match 最前面"
 }
