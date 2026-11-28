@@ -124,3 +124,12 @@ Started: (not yet run)
 - OPEN QUESTION FOR USER: 03-virtualservice.yaml still binds gateway istio-system/my-gateway, but the user's gateway is in ea-pmc — not decided, not changed.
 - Learnings: a heredoc'd node script turns `\n` in a JS regex into real newlines (patterns.md already warns); use Edit for regex. With gateway SA = default, "namespace != BFF ns" is the wrong invariant — derive BFF identity and forbid it instead.
 ---
+## 2026-11-29 - US-109
+- Retro written to tasks/retro-go-live-blockers.md; CLAUDE.md: landed track-a/base invariants (VS 3.4, DR 3.3, PDB 3.9, PA/AP B.3) moved out of 「已知過時」 into a current-state section, 「目前的 run」 → ralph/go-live-blockers, previous run → ralph/archive/2026-11-28-guide-explainers/.
+- Files: CLAUDE.md, tasks/retro-go-live-blockers.md
+- Iteration was cut by the 5-hour usage limit after round-1 fix (114cb0f); resumed with base=720e6b3 from ralph/.interrupted.
+- Review round 1 (before interruption): fixed in 114cb0f (cite ch.2 for base/ staging, pointer-only lesson, mark run complete).
+- Review round 2: Spec — no blockers; retro skill's "no guardrail" finding missing (no pre-commit hook/CI), "全部完成" written before pass (resolved by this chore commit). Standards — duplicated base/ staging line, retro §5 bullet count wrong (4 bullets, Istio-comment one unclassified). Fixed in 08103e7: merged staging note into repo-map bullet, reclassified patterns intro, added guardrail finding (not acted on — needs user decision on core.hooksPath).
+- COMMITTEE: PASS (3/3 approve, 0 vetoes). Nits only: long line CLAUDE.md:35, retro calls section 「上線項」 vs heading 「上線阻擋項已落地」, US-108 blocked round had no committee run, "第 2 次收尾" could cite 5b67e98.
+- Learnings: none new for patterns.md.
+---
