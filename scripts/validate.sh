@@ -2463,8 +2463,12 @@ check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_s
 #     而且不得含 "*"。多個 rule／from 之間是 OR：只要有一條比對得到 gateway 以外的來源
 #     （沒有 from ＝任何來源；source 只寫 namespaces ＝那個 namespace 的所有來源；
 #     principals 含萬用字元），整份就放寬到那些來源。所以也要求「等於目標集合」：
-#     全部 rule 裡的 principal 只能有【一個】值，而且它的 namespace 不得是 BFF 自己的
-#     namespace（gateway 不會跟 BFF 同 namespace；寫成 ea-pmc 的某個 SA 就是放行內部呼叫）。
+#     全部 rule 裡的 principal 只能有【一個】值，而且不得是 BFF 自己的身分。這個環境的
+#     gateway 跟 BFF 同在 ea-pmc（SA default，使用者 2026-11-29 確認），所以不能再用
+#     「namespace 不同」判斷；BFF 的身分從 TRACK_A_DEPLOYMENTS 推（pod template 的
+#     serviceAccountName ＋ metadata.namespace → /ns/<ns>/sa/<sa>，不釘常數；trust domain
+#     不比，只比 ns 與 sa 兩段）。推不出來（沒寫 serviceAccountName）就 FAIL。
+#     寫成 BFF 自己的身分 ＝ 只放行 BFF 自己 → 正式流量全部 403，而且看不出原因。
 #     principal 必須長成 <trust-domain>/ns/<ns>/sa/<sa>：值本身【無法】在這裡驗證
 #     （要看叢集，4.1 第 (5) 項），但至少擋得住寫成 SA 名稱、SPIFFE URI 之類一定比對不到的形狀。
 #   vs-no-mesh：VS 的 gateways 含 mesh（或空的＝只綁 mesh）就 FAIL。跟 [12] 的 no-mesh
@@ -2517,7 +2521,9 @@ function tracksOf() {
         continue;
       }
       if (tracks[v]) { fail(f + ": 第二份 version: " + v + " 的 Deployment（另一份在 " + tracks[v].file + "）"); continue; }
-      tracks[v] = { file: f, labels, ns: d.metadata && d.metadata.namespace };
+      const podSpec = d.spec.template.spec;
+      tracks[v] = { file: f, labels, ns: d.metadata && d.metadata.namespace,
+        sa: podSpec && podSpec.serviceAccountName };
     }
   }
   for (const v of ["stable", "canary"]) {
@@ -2610,11 +2616,20 @@ if (aspect === "ap-principals") {
     fail(apFile + ": principals 出現 " + seen.size + " 個不同的值：" + JSON.stringify([...seen]),
       "  只能有 ingress gateway 那一個（B.3）。多一個就是多放行一個繞過 gateway 與 cookie 閘門的來源。");
   }
-  const bffNs = tracks.stable.ns;
-  for (const v of seen) {
-    if (v.split("/")[2] === bffNs) {
-      fail(apFile + ": principal " + JSON.stringify(v) + " 的 namespace 是 BFF 自己的 " + bffNs,
-        "  ingress gateway 不在這個 namespace；放行 " + bffNs + " 的 SA 等於放行內部直接呼叫（B.3）。");
+  // BFF 自己的身分：從兩份 Deployment 推，推不出來就 FAIL（不 skip）
+  for (const t of Object.values(tracks)) {
+    if (typeof t.sa !== "string" || !t.sa || typeof t.ns !== "string" || !t.ns) {
+      fail(t.file + ": 推不出 BFF 的 principal（serviceAccountName = " + JSON.stringify(t.sa)
+        + "，metadata.namespace = " + JSON.stringify(t.ns) + "），無從確認 AP 沒有寫成 BFF 自己。");
+      continue;
+    }
+    const self = "/ns/" + t.ns + "/sa/" + t.sa;
+    for (const v of seen) {
+      if (v.endsWith(self) && v.split("/").length === 5) {
+        fail(apFile + ": principal " + JSON.stringify(v) + " 是 BFF 自己的身分（" + t.file + " 的 "
+          + t.ns + "/" + t.sa + "）",
+          "  那只放行 BFF 自己，ingress gateway 進不來 → 正式流量全部 403。要寫 gateway 的 SA（4.1 第 (5) 項）。");
+      }
     }
   }
   process.exit(failed ? 1 : 0);

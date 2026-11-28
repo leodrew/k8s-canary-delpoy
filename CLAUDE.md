@@ -65,9 +65,10 @@ bash scripts/validate.sh      # 或 npm run validate
     `ttl ≥ session timeout`（US-105，檢查 [13]）已落地。**改 ConfigMap 的
     `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
   - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`
-    （US-108，檢查 [16]）已寫好，但 **06 的 gateway principal 還是 B.3 的預設值、沒跟實際環境
-    確認**（PRD Open Question 1）—— 寫錯就是正式流量全部 403。拿到實際 SA／namespace 前
-    不要 apply `track-a/base/`；改 pod template labels 時 AP 的 selector 要同時選得到兩軌。
+    （US-108，檢查 [16]）已落地；06 的 principal 是已確認的 gateway 身分
+    `cluster.local/ns/ea-pmc/sa/default`（gateway 跟 BFF 同 namespace，所以同 namespace 用
+    SA `default` 的 pod 擋不掉）。改 pod template labels 時 AP 的 selector 要同時選得到兩軌；
+    Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
 
 ## Ralph 工作流（`ralph/`）
 

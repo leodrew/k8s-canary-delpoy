@@ -694,11 +694,16 @@ kubectl apply --dry-run=server -f track-a/runtime/
 # (5) ingress gateway 的實際 ServiceAccount 與 namespace（附錄 B.3）
 #     track-a/base/06-authorizationpolicy.yaml 只允許 gateway 的 principal：
 #       <trust-domain>/ns/<gateway 的 namespace>/sa/<gateway 的 SA>
-#     檔案裡的值照 istioctl 預設安裝寫（istio-system / istio-ingressgateway-service-account）；
-#     Helm 的 gateway chart 跟 release 名稱與 namespace 走。寫錯 = 正式流量全部 403。
-#     先找出 gateway 在哪個 namespace、叫什麼（kubectl get deploy -A | grep -i gateway），再查它的 SA：
-kubectl -n istio-system get deploy istio-ingressgateway \
+#     檔案裡的值是這個環境已確認的實際值（2026-11-29）：gateway 跑在 ea-pmc（跟 BFF
+#     同一個 namespace，不是 istio-system）、SA 是 default → cluster.local/ns/ea-pmc/sa/default。
+#     換環境或重裝 gateway 時要重查；寫錯 = 正式流量全部 403。
+#     gateway 不一定在 istio-system：先找出它在哪個 namespace、叫什麼
+#     （kubectl get deploy -A | grep -i gateway），再查它的 SA（沒寫就是 default）：
+kubectl -n ea-pmc get deploy <gateway 的 Deployment 名稱> \
   -o jsonpath='{.spec.template.spec.serviceAccountName}'; echo
+#     principal 不可以是 BFF 自己的 SA（pmc-epmmformquerygui）—— 那等於只放行 BFF 自己；
+#     SA 是 default 時，ea-pmc 裡所有沒寫 serviceAccountName 的 pod 都帶同一個身分、
+#     06 分不出它們跟 gateway（見 06 檔頭「實際擋得住什麼」）。
 #     trust domain 不一定是 cluster.local：
 kubectl -n istio-system get cm istio -o jsonpath='{.data.mesh}' | grep -i trustDomain
 #     ea-pmc 是否已經有 namespace 層級的 PeerAuthentication／其他 AuthorizationPolicy？
@@ -1422,12 +1427,18 @@ spec:
   rules:
     - from:
         - source:
-            principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
+            principals: ["cluster.local/ns/ea-pmc/sa/default"]   # 這個環境的 gateway：ea-pmc、SA default（4.1 第 (5) 項）
 ```
 
 > 這條 AuthorizationPolicy 擋掉「namespace 內其他 pod 直接呼叫 canary pod IP，
 > 繞過 cookie 閘門」的路徑。**先用 `mtls.mode: PERMISSIVE` 觀察一段時間**再切 STRICT，
 > 否則沒有 sidecar 的呼叫方會全部斷線。
+>
+> 這個環境的 gateway 跟 BFF 同在 `ea-pmc`、用 SA `default`，所以「namespace 內其他 pod」
+> 只擋得到不是用 `default` 跑的那些：principal 是 SA 的身分，同 namespace 裡沒寫
+> `serviceAccountName` 的 pod 都帶 `cluster.local/ns/ea-pmc/sa/default`，跟 gateway 分不出來。
+> 實際擋下的是其他 namespace 的呼叫方、以及用 BFF 自己 SA 跑的 pod。要更細就先讓 gateway
+> 改用專屬 SA。
 >
 > `security.istio.io/v1` 需要 Istio ≥ 1.22。舊版用 `security.istio.io/v1beta1`
 > （欄位完全相同）。用 `kubectl api-resources | grep security.istio.io` 確認你的叢集支援哪一個。

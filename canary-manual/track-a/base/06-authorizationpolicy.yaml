@@ -6,7 +6,8 @@
 #   內任何一個 pod 只要直接打 Service 或 pod IP，就完全繞過了 gateway：
 #   想打 canary 就打 canary（不用 cookie、不用在 pilot 名單上），也能直接打
 #   actuator 之類只該在叢集內部看的路徑。這份 policy 讓 BFF 的 sidecar 只接受
-#   「來自 ingress gateway」的請求，其他來源一律 403。
+#   「帶 ingress gateway 身分」的請求，其他來源一律 403（這個身分能分到多細，見下面
+#   「實際擋得住什麼」—— 跟 gateway 同 SA 的 pod 分不出來）。
 #
 # 【ALLOW 的語意】Istio 官方：workload 只要有任何一份 ALLOW policy，請求就必須
 #   比對到其中一份才放行，否則拒絕。所以這份不需要另寫一份 DENY。
@@ -20,13 +21,18 @@
 #   05-peerauthentication.yaml 的 mode 不得是 DISABLE，否則連 gateway 都比對不到、
 #   正式流量全部 403。
 #
-# 【!!! principal 還沒有跟實際環境確認 !!!】（PRD Open Question 1）
-#   下面的值照 B.3 寫：istioctl 預設安裝的 gateway SA 是
-#   istio-ingressgateway-service-account、在 istio-system。但用 Helm 的
-#   gateway chart 安裝時 SA 跟 release 名稱走、namespace 也可能不是 istio-system，
-#   trust domain 也不一定是 cluster.local。【寫錯的後果是正式流量全部 403】——
-#   apply 之前一定要照 CANARY-COMPLETE.md 4.1 第 (5) 項查出實際的 SA 與 namespace，
-#   把這一行改成實際值。
+# 【principal 是已確認的實際值】（PRD Open Question 1，使用者 2026-11-29 確認）
+#   這個環境的 ingress gateway 跑在 ea-pmc（跟 BFF 同一個 namespace）、用的是
+#   ServiceAccount `default`，trust domain 是 cluster.local —— 所以不是 B.3 原本
+#   寫的 istio-system/istio-ingressgateway-service-account。換環境或重裝 gateway
+#   時照 CANARY-COMPLETE.md 4.1 第 (5) 項重查；【寫錯的後果是正式流量全部 403】。
+#
+# 【這份實際擋得住什麼、擋不住什麼】principal 是「ServiceAccount 的身分」，不是
+#   「gateway 這個 pod」。ea-pmc 裡任何一個用 SA `default` 跑的 pod（沒寫
+#   serviceAccountName 的 pod 都是）身分跟 gateway 完全相同，這份 policy 分不出來、
+#   一律放行。所以它實際上擋的是：其他 namespace 的呼叫方、以及用 BFF 自己的 SA
+#   （pmc-epmmformquerygui）跑的 pod —— 沒有更細。要再收緊得先讓 gateway 改用專屬的
+#   SA，再把這裡改成那個 SA（檢查 [16] 擋 principal 寫成 BFF 自己的身分）。
 #
 # 【加回 VS 的 mesh 之前先改這份】mesh 內的呼叫方不是 gateway principal，
 #   會被這份一律 403；只把 mesh 加回 VS 等於替一群永遠進不來的呼叫者寫路由。
@@ -61,5 +67,5 @@ spec:
     - from:
         - source:
             # 只有 ingress gateway。不可以寫 "*" 或任何萬用字元（"*" ＝任何經 mTLS 驗證的來源）。
-            # !!! 這個值還沒跟實際環境確認，apply 前照 4.1 第 (5) 項查（見檔頭）!!!
-            principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
+            # 已確認的實際值：gateway 在 ea-pmc、SA default（見檔頭；換環境照 4.1 第 (5) 項重查）
+            principals: ["cluster.local/ns/ea-pmc/sa/default"]
