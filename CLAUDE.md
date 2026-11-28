@@ -32,7 +32,7 @@ bash scripts/validate.sh      # 或 npm run validate
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
 - **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、VirtualService、stable 的 PDB、PeerAuthentication、AuthorizationPolicy；極少動）、`release/`（ConfigMap ＋ Deployment；每次
+  DestinationRule、VirtualService、stable 的 PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment；每次
   發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
   ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。
@@ -62,7 +62,6 @@ bash scripts/validate.sh      # 或 npm run validate
     CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同
     namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
     兩軌；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
-  - `base/` 是低頻層：依 CANARY-COMPLETE.md 第 2 章要單獨 stage、額外簽核。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
   - `03-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。

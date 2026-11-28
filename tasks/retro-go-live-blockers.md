@@ -33,6 +33,9 @@ committee 全部 3/3 PASS、0 否決 —— 所有阻擋性的發現都是 code-
 - committee 留下但沒修的 nit（列在 progress.txt）：[16] `loadKind` 只看 06 的第一份 AP 文件
   （同檔第二份放寬的 AP 會通過）；`pa-mode` 沒斷言 PA 沒有 selector。都是「需要有人刻意寫錯」
   的路徑，下次動 05／06 時順手補。
+- **validate.sh 沒有任何自動觸發**：沒有 pre-commit hook（`.git/hooks` 只有 sample）、沒有 CI。
+  整個閘門靠代理／人自己記得跑。Ralph 的步驟 8 有寫，所以這個 run 沒出事；人手動改 manifest 時沒有保護。
+  未做 —— 加 hook 是否要進版控（`core.hooksPath`）需要使用者決定。
 
 ## 3. Navigation
 
@@ -56,5 +59,5 @@ committee 全部 3/3 PASS、0 否決 —— 所有阻擋性的發現都是 code-
 
 ## 5. No-ops／瘦身
 
-- `patterns.md` 開頭的「目前的 run」引言（4 條）是本 run 專屬；換 run 時把只適用本 run 的那句移走，
-  另外三條（區段位置、aspect 寫法、目標集合斷言）是 manifest run 通用，保留。
+- `patterns.md` 開頭的「目前的 run」引言：開頭兩句（run 名稱、事實依據）是本 run 專屬，換 run 時移走；
+  底下 4 條（區段位置、aspect 寫法、Istio/Envoy 註解逐句對官方頁、目標集合斷言）是 manifest run 通用，保留。
