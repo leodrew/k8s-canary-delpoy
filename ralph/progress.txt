@@ -88,3 +88,26 @@ Started: (not yet run)
 - COMMITTEE: PASS (3/3 approve, 0 vetoes)；nits：verify 提示文字超出「照舊」字面、ch.10 #12 非故事明列、status 正向對照依賴 status 會呼叫 kubectl。
 - Learnings: shell 腳本的掃描檢查要同時做「剝註解」與「遮掉引號內容」兩份同長度字串；用 runtime（PATH 上的假執行檔＋正向對照）補靜態掃描的漏洞。
 ---
+## 2026-11-28 - US-108
+- Implemented: track-a/base/05-peerauthentication.yaml (namespace-wide PERMISSIVE; STRICT conditions, no-DISABLE, v1beta1 note),
+  track-a/base/06-authorizationpolicy.yaml (ALLOW, selector app → both tracks, single gateway principal = B.3 default, UNCONFIRMED),
+  validate.sh [16] AUTHZ_SCRIPT aspects ap-selector / ap-principals / vs-no-mesh / pa-mode,
+  CANARY-COMPLETE.md: ch.2 tree, 4.1 (5) gateway SA / trust domain / existing PA+AP, 4.1 (6) probe rewrite, B.3 YAML → PERMISSIVE;
+  03-virtualservice.yaml comment points to 06; CLAUDE.md known-outdated bullet (principal unconfirmed, don't apply base/).
+- Files: canary-manual/track-a/base/{03,05,06}*.yaml, canary-manual/CANARY-COMPLETE.md, scripts/validate.sh, CLAUDE.md
+- Reverse tests (copies in repo-local .rt16/, then full gate once in place with backup):
+  ap-selector FAIL on +version:stable, wrong app, no selector, action DENY, namespace changed;
+  ap-principals FAIL on "*", "*/ns/...", bad shape, namespaces-only source, extra open from, rule without from,
+  principals commented out, v1beta1, two distinct principals, second rule with other SA, principal in ea-pmc; PASS on same SA twice;
+  vs-no-mesh FAIL on mesh added; pa-mode FAIL on DISABLE, mode commented (UNSET), portLevelMtls DISABLE, namespace, v1beta1; PASS on STRICT.
+  Full gate with principals ["*"] in place → "FAIL authz ap-principals", restored, ALL PASS (167).
+- Review round 1: Standards — HARD: ap-principals only blacklisted (fixed: single distinct principal, ns != BFF ns);
+  loadKind hidden kind flag (fixed: apiVersion param); overstated namespaces-only wording, unsourced "app log" claim (fixed);
+  tracksOf duplicates [14] and vs-no-mesh overlaps [12] (kept: per-check scripts are repo convention; spec requires the mesh assert).
+  Spec — 4.1 lacked probe-rewrite check (added 4.1 (6)); STRICT metric needs reporter="destination" (fixed); quote cut mid-sentence (fixed).
+  All other Istio claims verified against official docs.
+- Review round 2: Spec — 4.1 (6) grep regex missed space after colon (fixed a15285e); stale "等於全部放行" comment (fixed).
+  Standards — judgement only: assert rewriteAppHTTPProbers annotation in validate.sh; null sentinel in loadKind (→ notes).
+- Committee: NOT run — AC says passes stays false until the user supplies the gateway SA (PRD Open Question 1). Blocker + next steps in notes.
+- Learnings: running an extracted XXX_SCRIPT as a file (node f.js args) shifts argv by one vs node -e; use node -e "$(cat f)".
+---

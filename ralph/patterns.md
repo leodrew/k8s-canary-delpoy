@@ -169,6 +169,7 @@
 - 在 bash 的 `node -e '...'` 或 heredoc 裡寫含 `\s`／`\n` 的 regex 或 template literal，跳脫層數會出乎意料
   （實際比對的是 `s*`、寫進檔案的是真換行）。改 validate.sh 的 JS 片段直接用 Edit 工具；
   含單引號的 node 片段用 Write 寫成 repo 內暫存 .js 再跑、跑完刪掉。
+- 從 validate.sh 抽出 `XXX_SCRIPT` 做反向測時，用 `node -e "$(cat 抽出的.js)" 參數...`；寫成 `node 抽出的.js` 會讓 argv 位移一格（`slice(1)` 拿到檔名）。
 - `GUIDE_FENCE_JS` 包在 bash 單引號裡，在裡面加註解不能出現 ASCII 單引號。
 - 用 node 腳本改 guide 時，要寫進檔案的反斜線（如 ``）會在跳脫層裡消失（實測留下空的 ``）；改完 grep／印出該處確認，必要時用 `String.fromCharCode(92)`。
 - 用 node 寫 ASCII 圖時，行首的 `` 會在跳脫層消失（US-097 實測）；用 `String.fromCharCode(92)` 組，並用 node 量寬度（CJK／全形算 2）確認各行等寬、行數符合驗收條件，否則 review 兩軸都會抓。

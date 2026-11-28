@@ -94,7 +94,7 @@
       ],
       "priority": 108,
       "passes": false,
-      "notes": ""
+      "notes": "BLOCKED on user input (PRD Open Question 1) — implementation done (4ae2e8c feat, 74ce607 + a15285e fix), code-review 2 rounds done, committee NOT run yet (it is the pass gate; the story cannot pass until this is answered).\nNEEDED FROM USER: the real ingress gateway principal — (1) gateway namespace, (2) gateway ServiceAccount name, (3) mesh trust domain (if not cluster.local). Commands: CANARY-COMPLETE.md 4.1 (5). Also confirm PRD Open Question 2 (no other workload calls pmc-epmmformquerygui-svc directly, else it gets 403).\nNEXT ITERATION once provided: replace the principal in canary-manual/track-a/base/06-authorizationpolicy.yaml (and B.3 YAML in CANARY-COMPLETE.md if it differs from the default; drop the \"!!! 還沒確認 !!!\" comments and the CLAUDE.md \"06 的 gateway principal 還是 B.3 的預設值\" bullet), run validate.sh, commit fix:, code-review from BASE a15285e only (do not redo the story), then committee-vote with BASE 22a6719.\nOpen judgement calls from review round 2 (not fixed, past the 2-round cap): (a) validate.sh could assert no Deployment pod template sets sidecar.istio.io/rewriteAppHTTPProbers: \"false\" (currently only a manual grep in 4.1 (6)); (b) loadKind(..., null) sentinel to skip the apiVersion check for the VS — nit."
     },
     {
       "id": "US-109",
