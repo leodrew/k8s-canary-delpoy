@@ -38,9 +38,19 @@ You are an autonomous coding agent working on a software project.
     `node ralph/story.js note <Story ID> <<'EOF' ... EOF` (notes come from stdin), commit that, log it in
     `progress.txt`, and end the iteration (a human will look at it).
 11. Update `ralph/patterns.md` and CLAUDE.md files if you discover reusable patterns (see below)
-12. When the review is clean, run `node ralph/story.js pass <Story ID>`
+11.5. **Committee vote (final gate).** Once the review is clean, invoke the `committee-vote` skill with
+    the same `BASE`, the Story ID, and the spec file and ledger. Three voters (Spec, Repo rules,
+    Adversary) ballot independently; PASS needs ≥2/3 APPROVE **and** no evidenced Important veto.
+    - PASS → step 12.
+    - FAIL → fix only the vetoes, re-run `bash scripts/validate.sh`, commit
+      `fix: [Story ID] - address committee`, and vote again from the same `BASE`. **At most 2 votes.**
+    - Still FAIL → do NOT set `passes: true`: write the vetoes into `notes` with
+      `node ralph/story.js note <Story ID> <<'EOF' ... EOF`, commit that, log it in `progress.txt`,
+      and end the iteration.
+12. When the review is clean **and the committee passed**, run `node ralph/story.js pass <Story ID>`
 13. Append your progress to `progress.txt` with `cat >> ralph/progress.txt <<'EOF' ... EOF` (not the
     Edit tool), including a short summary of each review round (findings per axis and what you changed)
+    and each committee vote (the `COMMITTEE:` line and any vetoes)
 14. Commit `prd.json`, `progress.txt` (and `patterns.md` if changed) with message:
     `chore: [Story ID] - mark story complete and log progress`
 
@@ -52,6 +62,7 @@ APPEND to progress.txt (never replace, always append):
 - What was implemented
 - Files changed
 - Review rounds (findings per axis, what you changed)
+- Committee vote(s) (`COMMITTEE:` line, vetoes and what you changed)
 - Learnings (also copied into patterns.md if reusable — see below)
 ---
 ```

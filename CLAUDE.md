@@ -83,7 +83,13 @@ bash scripts/validate.sh      # 或 npm run validate
   預設 tool 是 claude。先加 `--dry-run` 看組出來的指令（不封存、不動任何檔案）。
 - **每輪都有 code-review**（`ralph/CLAUDE.md` 第 5、9 步）：開工先記 `BASE`，feat commit 之後
   以 `BASE` 為 fixed point 跑 `code-review`，有發現就 `fix:` commit 再 review，最多兩輪，
-  修不完就寫進 `prd.json` 的 `notes`、`passes` 維持 false。所以一個故事是 2–4 個 commit。
+  修不完就寫進 `prd.json` 的 `notes`、`passes` 維持 false。
+- **review 乾淨之後還有一道 committee 投票**（`ralph/CLAUDE.md` 第 11.5 步，skill 是
+  `.claude/skills/committee-vote/`）：Spec／Repo rules／Adversary 三個鏡頭各自獨立投票，
+  ≥2/3 APPROVE **且**沒有帶 `path:line` ＋引文的 Important 否決才算過。它不取代 code-review ——
+  code-review 負責找問題、餵修正迴圈；committee 只回答「可以標成完成嗎」。否決沒有證據就降級成
+  Nit，免得投票者憑印象擋案。最多投兩次，仍 FAIL 就同樣寫進 `notes`。所以一個故事是 2–5 個 commit。
+  這個 skill 是**本地寫的**、不在 `skills-lock.json` 裡，重新安裝上游 skill 不會蓋掉它。
 - **換 run 時要手動封存。** `ralph.ps1` 偵測到 `branchName` 跟 `.last-branch` 不同才封存，
   但它是在你已經寫好新 `prd.json` 之後才跑 —— 封存進去的會是新的 `prd.json` 配舊的
   `progress.txt`，還會把新 `progress.txt` 清空。換 run 前先自己把舊的 `prd.json`、
