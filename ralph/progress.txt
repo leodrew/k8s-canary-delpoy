@@ -37,3 +37,23 @@ Started: (not yet run)
 - 留給之後（不在本故事範圍）：pilot uri.prefix 無結尾斜線；US-108 落地前叢集內呼叫既不分軌也不被擋。
 - Learnings：已寫進 patterns.md 開頭的本 run 說明（區段位置、aspect 寫法、Istio 說法要可查證、目標集合斷言）。
 ---
+## 2026-11-28 - US-105
+- 實作：DR 親和 cookie 改名 epmm-affinity、ttl 10800s → 28800s（對齊 server.servlet.session.timeout 8h）。
+  CANARY-COMPLETE.md 3.3 先改（ttl、「TTL 短於 session timeout 的後果」、殘餘風險：cookie 期限從產生起算不延長，
+  servlet timeout 是閒置上限 → 連續操作 >8h 仍可能換 pod），同一個 commit 改 manifest 與 validate.sh。
+  註：track-a/base/ 是低頻層（CANARY-COMPLETE 8.1 第 2 張牌），需單獨 stage 與額外簽核（已寫進 commit 訊息）。
+- 檔案：canary-manual/CANARY-COMPLETE.md、canary-manual/track-a/base/02-destinationrule.yaml、scripts/validate.sh（新 [13] DR_SCRIPT，aspect cookie-name / ttl）、CLAUDE.md（已知過時清單）。
+- 來源（curl raw proto/source 查證）：Istio destination_rule.proto HTTPCookie.ttl；Envoy route_components.proto HashPolicy.Cookie；
+  Spring Boot 3.4.5 Session.java @DurationUnit(SECONDS)；Jakarta Servlet 6.0 HttpSession.setMaxInactiveInterval。
+- 反向測（改壞 → FAIL → 還原，全部確認）：ttl 10800s → ttl FAIL；canary CM timeout 9h（DR 不動）→ ttl FAIL；1d → FAIL；
+  8x / 8ms → 解析不了 FAIL；28800 / 480m → PASS（正確）；DR name JSESSIONID → cookie-name FAIL；__host-jsessionid（大小寫）→ FAIL；
+  canary subset 解開並寫 JSESSIONID → FAIL；拿掉 ttl → FAIL；（review 後）name 打錯 epmm-afinity → FAIL；
+  subset loadBalancer ROUND_ROBIN 無 httpCookie → FAIL；timeout 0 → FAIL；解開的 canary 範本（epmm-affinity/28800s）→ PASS。
+- Review 第 1 輪：Standards — 名稱只擋黑名單（要求等於 epmm-affinity）、subset 自寫 loadBalancer 會靜靜失去親和、timeout 0 會通過、小 smell；
+  Spec — 「閒置上限」無來源（補 Jakarta 引文）；Nit：DR 也接受 m/h、大寫單位 FAIL（fail-closed，保留）。→ fix commit 全修。
+  第 1 輪兩個 reviewer 同時就地改 DR 互相干擾，事後確認檔案已回到 HEAD。
+- Review 第 2 輪：乾淨；1 個 Nit 未修：DR 第 33-34 行註解沒提「名字必須等於 epmm-affinity」。
+- Committee：COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nits：WANT 常數（有註解理由）、殘餘風險「不延長」是推論、
+  [13] 位置在總結前而非頂端標記（與 [10]～[12] 一致）、DR 註解用「」引英文、PROTO 接受 m/h、toSeconds 註解說「被當成 0 或被略過」誇大（實際 FAIL）。
+- Learnings：平行子代理反向測要在副本上跑（已寫進 patterns.md）。
+---
