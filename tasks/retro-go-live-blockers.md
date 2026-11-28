@@ -5,7 +5,7 @@
 ALL PASS 149 項，US-108 完成時 167 項。`fix:` commit：US-104～US-107 各 1 個；US-108 有 5 個，
 中間還有一次「卡在使用者問題」的暫停。
 committee 全部 3/3 PASS、0 否決 —— 所有阻擋性的發現都是 code-review 抓的。
-下面依嚴重度排序；標「已做」的已落到 CLAUDE.md。
+下面依嚴重度排序；標「已做」的已落到 CLAUDE.md，「已寫進 `patterns.md`」的是給 Ralph 之後輪次的。
 
 ## 1. Information access —— 故事卡在只有使用者知道的事實
 

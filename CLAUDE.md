@@ -58,11 +58,11 @@ bash scripts/validate.sh      # 或 npm run validate
     或 pod template labels 時要回頭看 PDB** —— `replicas` 必須 > `minAvailable`，selector 不得選到
     canary（canary 只有 1 個 pod，被 PDB 保護就 drain 不動）。
   - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（檢查 [16]）；
-    06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`，必須等於
-    CANARY-COMPLETE.md B.3 YAML 裡的值（[16] 互相對照）。gateway 跟 BFF 同 namespace，所以同
+    06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`（要改先改
+    CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同
     namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
     兩軌；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
-  - `base/` 是低頻層：依 CANARY-COMPLETE.md 8.1 要單獨 stage、額外簽核，不跟 `release/` 一起 apply。
+  - `base/` 是低頻層：依 CANARY-COMPLETE.md 第 2 章要單獨 stage、額外簽核。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
   - `03-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
@@ -122,12 +122,11 @@ bash scripts/validate.sh      # 或 npm run validate
   `progress.txt`，還會把新 `progress.txt` 清空。換 run 前先自己把舊的 `prd.json`、
   `progress.txt`、`patterns.md` 複製到 `ralph/archive/<日期>-<舊分支名>/`，再把 `.last-branch`
   改成新分支。`patterns.md` 不會被重置 —— 慣例跨 run 帶過去，換 run 時順手刪掉只適用舊 run 的條目。
-- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，US-109 是 retro）。把 committee-vote 上線審查
+- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，全部完成）。把 committee-vote 上線審查
   找到的阻擋項落地到 `canary-manual/track-a/`（VS、DR、PDB、canary.sh、PeerAuthentication／
   AuthorizationPolicy）；spec 是 `tasks/prd-go-live-blockers.md`，沒有帳本，事實依據是
   `CANARY-COMPLETE.md`。這是 manifest run：「改 manifest 就要加檢查」整套規則都適用。
-  回顧在 `tasks/retro-go-live-blockers.md`。教訓：PRD 裡「只有使用者／叢集知道的值」
-  （US-108 的 gateway SA）要在開工前問完，否則故事會空轉一輪，答案還可能推翻已寫好的斷言。
+  回顧在 `tasks/retro-go-live-blockers.md`（第 1 節：開工前先問完 PRD 的 Open Questions）。
 - **上一個 run：`ralph/guide-explainers`**（封存在 `ralph/archive/2026-11-28-guide-explainers/`），US-097～US-103 全部完成。它在
   `k8s-ecosystem-guide.md` 的既有 Part **新增**概念說明（mesh、mTLS、登入 session、Spring Session
   + Redis、CronJob 的三個「幾份」、公司的 ipPolicy），不是 manifest。事實依據是
