@@ -18,10 +18,30 @@ spec:
       # 【session 黏著】取代失效的 Service.sessionAffinity。
       # canary 維持 replicas: 1 的話這個設定對 canary 不影響（只有一個 pod），
       # 但對 stable 的 2 個 pod 有效，可減少使用者被登出的機率。
+      #
+      # 這顆 cookie 是 Envoy 自己的，不是 app 的：Istio 的說明是「If specified,
+      # a cookie with the TTL will be generated if the cookie is not present.」——
+      # 請求裡沒有就由 Envoy 產生、帶 ttl 當有效期限（CANARY-COMPLETE.md 3.3）。
       consistentHash:
         httpCookie:
-          name: JSESSIONID        # Spring Boot 的 session cookie
-          ttl: 10800s
+          # 【修正】原本是 JSESSIONID。不能跟 app 的 session cookie 同名：
+          # Envoy 會在「請求裡沒有這顆」時自己發一顆，同名就是兩個系統寫同一個
+          # cookie，誰蓋誰不可預測，症狀是「偶爾掉登入」。今天 app 用的是
+          # __Host-JSESSIONID（ConfigMap 的 server.servlet.session.cookie.name），
+          # 但那一行一旦漏掉，Spring 就退回預設的 JSESSIONID —— 正好是舊設定在這裡
+          # 叫 Envoy 管的名字。所以這裡用一個 app 絕不會用的名字。
+          # validate.sh 檢查 [13] 拿它跟每一份 track-a ConfigMap 的 cookie.name 以及
+          # JSESSIONID 對照。
+          name: epmm-affinity
+          # 【修正】原本是 10800s（3h）。必須 ≥ ConfigMap 的
+          # server.servlet.session.timeout（目前 8h = 28800s）：session 是 in-memory
+          # 的，只存在建立它的那一個 pod；這顆 cookie 一過期，下一個請求會被重新
+          # 雜湊，可能落到沒有這個 session 的 pod —— session 還沒到期，使用者卻被
+          # 當成未登入（靜默登出）。改 ConfigMap 的 session timeout 時要回頭看這裡；
+          # 檢查 [13] 會把兩邊換算成秒互相對照，DR 比較短就 FAIL。
+          # 殘餘風險：這個期限從 cookie 產生時起算、不會因持續操作而延長，
+          # 連續操作超過 8h 的使用者仍可能被換 pod（見 3.3）。
+          ttl: 28800s
 
     connectionPool:
       tcp:
@@ -48,9 +68,11 @@ spec:
 
       # 若 canary 需要開超過 1 個 replica，把下面這段解開，
       # 否則 pilot 使用者會在多個 canary pod 之間跳而被登出。
+      # name / ttl 要跟上面 spec.trafficPolicy 的一樣（理由同上）；
+      # 解開之後檢查 [13] 也會檢查這一段。
       # trafficPolicy:
       #   loadBalancer:
       #     consistentHash:
       #       httpCookie:
-      #         name: JSESSIONID
-      #         ttl: 10800s
+      #         name: epmm-affinity
+      #         ttl: 28800s

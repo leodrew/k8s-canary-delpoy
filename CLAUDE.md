@@ -56,11 +56,11 @@ bash scripts/validate.sh      # 或 npm run validate
     `SPRING_CONFIG_ADDITIONAL_LOCATION`。**在這個 repo 那是錯的**：US-006 已改成
     `SPRING_CONFIG_LOCATION`（replace 語意），validate.sh 的檢查 [6] 會擋改回去的寫法。
     兩份說法衝突時以這份和 CANARY-COMPLETE.md 為準。
-  - **`track-a/base/` 還沒落地 CANARY-COMPLETE.md 3.3 的【修正】**：DR 的
-    親和 cookie 仍叫 `JSESSIONID`（應改 `epmm-affinity`）。3.4 的 VS【修正】與移除 `mesh`
-    已由 US-104 落地（檢查 [12]）。另外 3.9 的 `base/04-poddisruptionbudget.yaml`
-    還不存在（目標 selector 要帶 `version: stable`）。兩者由目前的 run
-    （`ralph/go-live-blockers`）的 US-105／US-106 處理。
+  - **3.9 的 `base/04-poddisruptionbudget.yaml` 還不存在**（目標 selector 要帶
+    `version: stable`），由目前的 run（`ralph/go-live-blockers`）的 US-106 處理。
+    3.4 的 VS【修正】（US-104，檢查 [12]）與 3.3 的 DR 親和 cookie `epmm-affinity`／
+    `ttl ≥ session timeout`（US-105，檢查 [13]）已落地。**改 ConfigMap 的
+    `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
 
 ## Ralph 工作流（`ralph/`）
 

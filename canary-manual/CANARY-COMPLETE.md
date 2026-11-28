@@ -195,7 +195,7 @@ spec:
       consistentHash:
         httpCookie:
           name: epmm-affinity     # 【修正】原本是 JSESSIONID
-          ttl: 10800s
+          ttl: 28800s             # 【修正】原本是 10800s；必須 ≥ server.servlet.session.timeout（8h）
     connectionPool:
       tcp:  { maxConnections: 100, connectTimeout: 3s }
       http: { http1MaxPendingRequests: 100, maxRequestsPerConnection: 0 }
@@ -218,6 +218,23 @@ spec:
 風險路徑很具體：ConfigMap 若沒寫 `server.servlet.session.cookie.name`，
 Spring 會退回預設的 `JSESSIONID` —— 正好就是舊設定裡叫 Envoy 管的那個名字。
 `spring_oauth2_backend/docs/istio-stickiness.md` 本來就寫 `epmm-affinity`，兩邊對齊即可。
+
+`【修正】` **`ttl` 由 `10800s`（3 小時）改成 `28800s`（8 小時），對齊 `server.servlet.session.timeout: 8h`**
+（3.5；使用者 2026-11-28 確認對齊 8h）。這顆 cookie 只在「請求裡沒有」時才由 Envoy 產生，
+產生時帶上 `ttl` 當有效期限 —— Istio 對 `ttl` 的說明是 *"Lifetime of the cookie. If specified,
+a cookie with the TTL will be generated if the cookie is not present."*
+
+**TTL 短於 session timeout 的後果：** session 是 in-memory 的，只存在當初建立它的那一個 pod。
+親和 cookie 一過期，下一個請求就沒有它 → Envoy 重新產生一顆、重新雜湊 → stable 有 2 個 pod，
+可能落到**沒有這個 session 的 pod** → 那個 pod 把他當成未登入，重走一次登入流程。servlet session 明明還活著
+（沒到 8h），卻在親和 cookie 到期（舊值是 3 小時）時被「靜默登出」，沒有任何錯誤訊息。
+所以 `ttl` 必須 **≥** 每一份 track-a ConfigMap 的 `server.servlet.session.timeout`；validate.sh
+的檢查 [13] 拿兩邊互相對照（改了 ConfigMap 的 timeout 卻沒回頭改 DR，一樣 FAIL）。
+
+> **殘餘風險（TTL 對齊也擋不住的那一段）：** 親和 cookie 的期限從「產生的那一刻」起算，之後只要
+> 請求裡還帶著它就不會重發，所以不會因為使用者持續操作而延長；servlet 的 session timeout 則是
+> 兩次請求之間的閒置上限。連續操作超過 8 小時的使用者，在親和 cookie 到期的那一刻仍可能被
+> 換到另一個 pod。根本解是 Spring Session ＋ Redis（不在這次範圍）。
 
 > **`maxEjectionPercent: 50` 對 canary 永遠不會生效**（1 個 pod 的 50% = 0 個）。
 > 這剛好是好事 —— 踢掉唯一的 canary pod 等於讓所有 cookie 持有者吃 503。

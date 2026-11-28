@@ -1881,6 +1881,180 @@ for aspect in retry pilot-prefix primary-stable-only default-timeout no-mesh; do
     node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
 done
 
+# =============================================================================
+# [13] DestinationRule 的親和 cookie：名字不撞 app、TTL 不短於 session（US-105）
+#
+# 這個檢查在防什麼（CANARY-COMPLETE.md 3.3）：
+#   consistentHash.httpCookie 設了 ttl 時，請求裡沒有那顆 cookie 就由 Envoy
+#   自己產生一顆。兩種回歸都不會有任何錯誤訊息：
+#     1. 名字改回 JSESSIONID（或跟 app 的 server.servlet.session.cookie.name 同名）
+#        → Envoy 與 Spring 寫同一個 cookie，誰蓋誰不可預測，症狀是「偶爾掉登入」。
+#        JSESSIONID 也要擋：ConfigMap 漏掉 cookie.name 時 Spring 就退回它。
+#     2. ttl 比 session timeout 短 → 親和 cookie 先過期、請求被重新雜湊到沒有這個
+#        in-memory session 的 pod，session 還沒到期使用者就被靜默登出。
+#
+# 兩個都是綁定欄位，所以不釘常數：期望值從 TRACK_A_CONFIGMAPS 每一份讀出
+#   server.servlet.session.cookie.name 與 server.servlet.session.timeout 來比。
+#   讀不到就 FAIL，不 skip（跳過等於刪掉一個 key 就能讓這項檢查消失）。
+#   改了 ConfigMap 的 timeout（例如 9h）卻沒回頭改 DR，這裡會 FAIL。
+#
+# Duration 解析刻意只認得少數幾種寫法，認不得就 FAIL、不要猜：
+#   ConfigMap（Spring Duration）：純數字＝秒（Spring Boot 3.4.5 的
+#     org.springframework.boot.web.servlet.server.Session 在 timeout 欄位上標了
+#     @DurationUnit(ChronoUnit.SECONDS)）、或 <整數><s|m|h|d>。ms/ISO-8601（PT8H）之類的寫法 Spring 也吃，但這裡沒有
+#     用到；真的要用時先擴充 toSeconds，不要讓它被當成 0 或被略過。
+#   DR（protobuf Duration）：<整數><s|m|h>。
+#
+# 除了 spec.trafficPolicy，也檢查每個 subset 自己的 trafficPolicy —— canary subset
+#   有一段註解掉的 httpCookie，解開時從舊版複製回 JSESSIONID 是最可能的復活路徑。
+#   spec.trafficPolicy 那一份必須存在：拿掉它等於沒有親和，stable 的兩個 pod
+#   之間每個請求都可能換 pod。
+echo "== [13] DestinationRule：affinity cookie 不撞 session cookie、ttl ≥ session timeout =="
+
+TRACK_A_DR="canary-manual/track-a/base/02-destinationrule.yaml"
+
+DR_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [drFile, aspect, ...cmFiles] = process.argv.slice(1);
+
+const dr = y.loadAll(fs.readFileSync(drFile, "utf8")).filter(Boolean)
+  .find(d => d.kind === "DestinationRule");
+if (!dr || !dr.spec) {
+  console.error(drFile + ": 找不到 kind: DestinationRule 或它沒有 spec");
+  process.exit(1);
+}
+function cookieOf(tp) {
+  return tp && tp.loadBalancer && tp.loadBalancer.consistentHash
+    && tp.loadBalancer.consistentHash.httpCookie;
+}
+const cookies = [];
+const top = cookieOf(dr.spec.trafficPolicy);
+if (!top) {
+  console.error(drFile + ": spec.trafficPolicy.loadBalancer.consistentHash.httpCookie 不存在");
+  console.error("  沒有親和 cookie，stable 的兩個 pod 之間每個請求都可能換 pod，");
+  console.error("  in-memory session 會跟著掉。見 CANARY-COMPLETE.md 3.3。");
+  process.exit(1);
+}
+cookies.push(["spec.trafficPolicy", top]);
+for (const s of dr.spec.subsets || []) {
+  const c = cookieOf(s && s.trafficPolicy);
+  if (c) cookies.push(["subsets[" + s.name + "].trafficPolicy", c]);
+}
+
+// 每一份 track-a ConfigMap 的 server.servlet.session
+if (cmFiles.length === 0) {
+  console.error("沒有收到任何 ConfigMap（TRACK_A_CONFIGMAPS 是空的？），無從對照。");
+  process.exit(1);
+}
+const sessions = cmFiles.map(f => {
+  const cm = y.load(fs.readFileSync(f, "utf8"));
+  const raw = cm && cm.data && cm.data["application.yml"];
+  const app = typeof raw === "string" ? y.load(raw) : null;
+  const s = app && app.server && app.server.servlet && app.server.servlet.session;
+  return [f, s || {}];
+});
+
+function toSeconds(v, units) {
+  if (typeof v === "number" && units.plain && Number.isInteger(v)) return v;
+  if (typeof v !== "string") return null;
+  const m = /^(\d+)([a-z]*)$/.exec(v.trim());
+  if (!m) return null;
+  if (m[2] === "" ) return units.plain ? Number(m[1]) : null;
+  const mul = units.table[m[2]];
+  return mul ? Number(m[1]) * mul : null;
+}
+const SPRING = { plain: true,  table: { s: 1, m: 60, h: 3600, d: 86400 } };
+const PROTO  = { plain: false, table: { s: 1, m: 60, h: 3600 } };
+
+let failed = false;
+
+if (aspect === "cookie-name") {
+  for (const [f, s] of sessions) {
+    const name = s.cookie && s.cookie.name;
+    if (typeof name !== "string" || name === "") {
+      console.error(f + ": 讀不到 server.servlet.session.cookie.name，親和 cookie 的名字無從對照。");
+      console.error("  （漏掉時 Spring 退回 JSESSIONID；檢查 [3] 也會抓到這一項，先修那邊。）");
+      failed = true;
+    }
+  }
+  if (failed) process.exit(1);
+  for (const [where, c] of cookies) {
+    const forbidden = [["JSESSIONID", "Spring 預設的 session cookie 名稱"]]
+      .concat(sessions.map(([f, s]) => [s.cookie.name, f + " 的 server.servlet.session.cookie.name"]));
+    if (typeof c.name !== "string" || c.name === "") {
+      console.error(drFile + ": " + where + " 的 httpCookie 沒有 name。");
+      failed = true;
+      continue;
+    }
+    for (const [bad, why] of forbidden) {
+      // cookie 名稱比對不分大小寫：寧可多擋，也不要靠大小寫差異「剛好不撞」
+      if (c.name.toLowerCase() === bad.toLowerCase()) {
+        console.error(drFile + ": " + where + " 的 httpCookie.name = " + c.name);
+        console.error("  跟 " + why + "（" + bad + "）撞名。");
+        console.error("  Envoy 在請求沒有這顆 cookie 時會自己發一顆：同名就是兩個系統寫同一個 cookie，");
+        console.error("  症狀是「偶爾掉登入」。用 app 不會用的名字（epmm-affinity）。見 3.3。");
+        failed = true;
+      }
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "ttl") {
+  const timeouts = [];
+  for (const [f, s] of sessions) {
+    if (s.timeout === undefined || s.timeout === null) {
+      console.error(f + ": 讀不到 server.servlet.session.timeout，親和 cookie 的 ttl 無從對照。");
+      console.error("  （漏掉時 Spring 退回 30 分鐘；檢查 [3] 也會抓到這一項。）");
+      failed = true;
+      continue;
+    }
+    const sec = toSeconds(s.timeout, SPRING);
+    if (sec === null) {
+      console.error(f + ": server.servlet.session.timeout = " + JSON.stringify(s.timeout) + " 解析不了");
+      console.error("  這項檢查只認純數字（秒）或 <整數><s|m|h|d>；要用別的寫法先擴充 validate.sh [13] 的 toSeconds。");
+      failed = true;
+      continue;
+    }
+    timeouts.push([f, s.timeout, sec]);
+  }
+  if (failed) process.exit(1);
+  for (const [where, c] of cookies) {
+    if (c.ttl === undefined || c.ttl === null) {
+      console.error(drFile + ": " + where + " 的 httpCookie 沒有 ttl。");
+      console.error("  沒有 ttl 時 Envoy 不會自己產生 cookie —— app 不發 epmm-affinity，就等於沒有親和。");
+      failed = true;
+      continue;
+    }
+    const ttl = toSeconds(c.ttl, PROTO);
+    if (ttl === null) {
+      console.error(drFile + ": " + where + " 的 httpCookie.ttl = " + JSON.stringify(c.ttl) + " 解析不了");
+      console.error("  這項檢查只認 <整數><s|m|h>（例如 28800s）。");
+      failed = true;
+      continue;
+    }
+    for (const [f, raw, sec] of timeouts) {
+      if (ttl < sec) {
+        console.error(drFile + ": " + where + " 的 httpCookie.ttl = " + c.ttl + "（" + ttl + " 秒）");
+        console.error("  短於 " + f + " 的 server.servlet.session.timeout = " + raw + "（" + sec + " 秒）");
+        console.error("  親和 cookie 先過期 → 請求被重新雜湊到沒有這個 in-memory session 的 pod →");
+        console.error("  session 還沒到期，使用者就被靜默登出。ttl 要 ≥ session timeout（3.3）。");
+        failed = true;
+      }
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("DR_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in cookie-name ttl; do
+  check "destinationrule affinity $aspect" \
+    node -e "$DR_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
+done
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then
