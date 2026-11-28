@@ -66,7 +66,8 @@ track-a/
 │   ├── 00-serviceaccount.yaml
 │   ├── 01-service.yaml
 │   ├── 02-destinationrule.yaml
-│   └── 03-virtualservice.yaml
+│   ├── 03-virtualservice.yaml
+│   └── 04-poddisruptionbudget.yaml
 ├── release/       變更頻率：每次發布              → 發布 pipeline
 │   ├── 10-configmap-stable.yaml
 │   ├── 11-configmap-canary.yaml
@@ -632,7 +633,20 @@ data:
 
 ### 3.9 【新增】`base/04-poddisruptionbudget.yaml`
 
-目前沒有 PDB。node drain 可能一次拿掉 stable 的兩個 pod。
+沒有 PDB 時，node drain 可能一次拿掉 stable 的兩個 pod。`minAvailable: 1` 讓 eviction API
+拒絕「驅逐後 stable 可用數會低於 1」的驅逐，同一時間最多只有一個 stable pod 因 drain 而不在。
+
+- **只保護 stable，canary 不得被任何 PDB 選到。** canary 永遠只有 1 個 pod（3.7）；對它設
+  `minAvailable: 1` 就是官方說的 “requiring zero voluntary evictions”，而
+  “you cannot successfully drain a Node running one of those Pods.”
+  （[Specifying a Disruption Budget for your Application](https://kubernetes.io/docs/tasks/run-application/configure-pdb/)）。
+  所以 selector 一定要帶 `version: stable`。
+- **stable 的 `replicas` 要大於 `minAvailable`。** 改成 1 就跟上一條一樣把 drain 卡死。
+- **它擋不住的：** 非自願中斷（node 當機）與 Deployment 的滾動更新 ——
+  “workload resources (such as Deployment and StatefulSet) are not limited by PDBs when doing
+  rolling upgrades.”（[Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/)）。
+  發布期間的可用性靠 3.6 的 `maxUnavailable: 0`。
+- `scripts/validate.sh` 的檢查 [14] 從 `TRACK_A_DEPLOYMENTS` 讀 pod template labels 與 `replicas` 對照前兩條。
 
 ```yaml
 apiVersion: policy/v1

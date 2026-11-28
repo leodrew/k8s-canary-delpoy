@@ -2086,6 +2086,183 @@ for aspect in cookie-name ttl; do
     node -e "$DR_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
 done
 
+# =============================================================================
+# 檢查 14：PodDisruptionBudget 只保護 stable，而且 drain 得動（3.9）
+# =============================================================================
+# 這個檢查在防什麼：PDB 的三種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
+#   (a) selector 選不到 stable（stable 的 pod template labels 改了、selector 沒跟著改）
+#       → PDB 靜靜失效，drain 一次拿光兩個 stable pod，正式流量 503。
+#   (b) selector 選到 canary（拿掉 version、或寫成空的 {}）→ canary 只有 1 個 pod，
+#       被 minAvailable: 1 保護就是「零次自願驅逐」，跑著 canary 的 node 永遠 drain 不完。
+#       FR-5：canary 不得被任何 PDB 選到，所以 track-a 裡每一份 PDB 都要檢查。
+#   (c) minAvailable ≥ stable 的 replicas（例如 replicas 改成 1）→ stable 也變成
+#       零次自願驅逐，同樣卡死 drain。
+# 期望值全部從 TRACK_A_DEPLOYMENTS 讀（哪一份是 stable／canary 看 pod template 的
+# version label，不看檔名），不寫死 labels 或 replicas。讀不到就 FAIL，不 skip。
+echo "== [14] PodDisruptionBudget：只選 stable、不選 canary、minAvailable < stable replicas =="
+
+TRACK_A_PDB="canary-manual/track-a/base/04-poddisruptionbudget.yaml"
+
+PDB_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [pdbFile, aspect, ...depFiles] = process.argv.slice(1);
+
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+
+// --- 兩份 Deployment：以 pod template 的 version label 分軌 ---
+if (depFiles.length === 0) {
+  console.error("沒有收到任何 Deployment（TRACK_A_DEPLOYMENTS 是空的？），無從對照。");
+  process.exit(1);
+}
+const tracks = {};
+for (const f of depFiles) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    if (d.kind !== "Deployment") continue;
+    const labels = d.spec && d.spec.template && d.spec.template.metadata
+      && d.spec.template.metadata.labels;
+    const v = labels && labels.version;
+    if (v !== "stable" && v !== "canary") {
+      fail(f + ": pod template 的 version label = " + JSON.stringify(v) + "，不是 stable／canary");
+      continue;
+    }
+    if (tracks[v]) { fail(f + ": 第二份 version: " + v + " 的 Deployment（另一份在 " + tracks[v].file + "）"); continue; }
+    tracks[v] = { file: f, dep: d, labels };
+  }
+}
+for (const v of ["stable", "canary"]) {
+  if (!tracks[v]) fail("TRACK_A_DEPLOYMENTS 裡找不到 pod template version: " + v + " 的 Deployment，無從對照。");
+}
+if (failed) process.exit(1);
+const stable = tracks.stable, canary = tracks.canary;
+
+function selects(matchLabels, podLabels) {
+  return Object.entries(matchLabels).every(([k, v]) => podLabels[k] === v);
+}
+
+// --- PDB 本體 ---
+const pdb = y.loadAll(fs.readFileSync(pdbFile, "utf8")).filter(Boolean)
+  .find(d => d.kind === "PodDisruptionBudget");
+if (!pdb || !pdb.spec) {
+  console.error(pdbFile + ": 找不到 kind: PodDisruptionBudget 或它沒有 spec（3.9）");
+  process.exit(1);
+}
+
+if (aspect === "selector") {
+  if (pdb.apiVersion !== "policy/v1") {
+    fail(pdbFile + ": apiVersion = " + pdb.apiVersion + "，應該是 policy/v1（policy/v1beta1 自 1.25 起不再提供）");
+  }
+  const ns = pdb.metadata && pdb.metadata.namespace;
+  const depNs = stable.dep.metadata && stable.dep.metadata.namespace;
+  if (!ns || ns !== depNs) {
+    fail(pdbFile + ": metadata.namespace = " + JSON.stringify(ns) + "，跟 " + stable.file
+      + " 的 " + JSON.stringify(depNs) + " 不同", "  PDB 只選得到同 namespace 的 pod —— 不同就等於沒有 PDB。");
+  }
+  const sel = pdb.spec.selector;
+  if (!sel || sel.matchExpressions) {
+    fail(pdbFile + ": spec.selector 必須只用 matchLabels（這項檢查不解讀 matchExpressions）。");
+    process.exit(1);
+  }
+  const ml = sel.matchLabels;
+  if (!ml || typeof ml !== "object" || Object.keys(ml).length === 0) {
+    fail(pdbFile + ": spec.selector.matchLabels 是空的或不存在。",
+      "  官方：\"An empty selector ({}) matches every pod in the namespace.\" —— 會選到 canary。");
+    process.exit(1);
+  }
+  if (!selects(ml, stable.labels)) {
+    fail(pdbFile + ": selector " + JSON.stringify(ml) + " 不是 " + stable.file
+      + " pod template labels " + JSON.stringify(stable.labels) + " 的子集",
+      "  PDB 選不到 stable pod → 靜靜失效，node drain 可以一次拿光 stable。selector 要跟著 labels 改。");
+  }
+  if (selects(ml, canary.labels)) {
+    fail(pdbFile + ": selector " + JSON.stringify(ml) + " 也選得到 " + canary.file
+      + " 的 pod " + JSON.stringify(canary.labels),
+      "  canary 只有 1 個 pod，被 minAvailable 保護就是零次自願驅逐 → 那個 node 永遠 drain 不完。",
+      "  selector 要帶 version: stable（3.9）。");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "min-available") {
+  const min = pdb.spec.minAvailable;
+  if (pdb.spec.maxUnavailable !== undefined) {
+    fail(pdbFile + ": 用了 maxUnavailable —— 3.9 用 minAvailable: 1，兩者擇一。");
+  }
+  if (!Number.isInteger(min) || min < 1) {
+    fail(pdbFile + ": spec.minAvailable = " + JSON.stringify(min) + "，應該是 ≥ 1 的整數（3.9 是 1；不用百分比）。",
+      "  0 或不寫等於沒有保護。");
+    process.exit(1);
+  }
+  // replicas 不寫時 Deployment 預設 1 —— 一樣要擋
+  const raw = stable.dep.spec.replicas;
+  const replicas = raw === undefined || raw === null ? 1 : raw;
+  if (!Number.isInteger(replicas)) {
+    fail(stable.file + ": spec.replicas = " + JSON.stringify(raw) + " 不是整數，無從對照。");
+  } else if (min >= replicas) {
+    fail(pdbFile + ": minAvailable = " + min + " ≥ " + stable.file + " 的 replicas = " + replicas
+      + (raw === undefined || raw === null ? "（沒寫，預設 1）" : ""),
+      "  等於零次自願驅逐：跑著 stable pod 的 node 永遠 drain 不完。stable replicas 要 > minAvailable（3.9）。");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("PDB_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in selector min-available; do
+  check "pdb $aspect" node -e "$PDB_SCRIPT" "$TRACK_A_PDB" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
+done
+
+# FR-5：canary 不得被「任何」PDB 選到 —— 不只上面那一份。之後有人在 track-a 別處
+# 另加一份 PDB（例如照通用範本給每個 Deployment 都配一份），上面的檢查看不到它。
+# 動態列出 track-a 底下全部 yaml，只要某份文件是 PodDisruptionBudget 且選得到
+# canary 的 pod template labels 就 FAIL。
+PDB_NO_CANARY_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+// 參數：<TRACK_A_DEPLOYMENTS...> :: <track-a 全部 yaml...>
+const args = process.argv.slice(1), sep = args.indexOf("::");
+if (sep < 0) { console.error("PDB_NO_CANARY_SCRIPT: 參數裡缺 :: 分隔"); process.exit(2); }
+const depFiles = args.slice(0, sep), files = args.slice(sep + 1);
+// 哪一份是 canary 看 pod template 的 version label，不看檔名或陣列位置
+const canaries = [];
+for (const f of depFiles) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    const l = d.kind === "Deployment" && d.spec && d.spec.template && d.spec.template.metadata
+      && d.spec.template.metadata.labels;
+    if (l && l.version === "canary") canaries.push(l);
+  }
+}
+if (canaries.length !== 1) {
+  console.error("TRACK_A_DEPLOYMENTS 裡 pod template version: canary 的 Deployment 有 " + canaries.length + " 份（應該是 1），無從對照。");
+  process.exit(1);
+}
+const labels = canaries[0];
+let failed = false, seen = 0;
+for (const f of files) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    if (d.kind !== "PodDisruptionBudget") continue;
+    seen++;
+    const sel = (d.spec && d.spec.selector) || {};
+    const ml = sel.matchLabels || {};
+    // matchExpressions 不解讀：寧可多擋，請改用 matchLabels
+    const hit = !sel.matchExpressions && Object.entries(ml).every(([k, v]) => labels[k] === v);
+    if (hit || sel.matchExpressions) {
+      console.error(f + ": PodDisruptionBudget " + (d.metadata && d.metadata.name) + " 選得到 canary pod"
+        + (sel.matchExpressions ? "（或用了這項檢查不解讀的 matchExpressions）" : ""));
+      console.error("  canary 只有 1 個 pod，任何 PDB 保護它都會讓那個 node 永遠 drain 不完（3.9、FR-5）。");
+      failed = true;
+    }
+  }
+}
+if (seen === 0) { console.error("track-a 底下一份 PodDisruptionBudget 都沒有 —— stable 沒有保護（3.9）。"); process.exit(1); }
+process.exit(failed ? 1 : 0);
+'
+
+mapfile -t TRACK_A_ALL_YAML < <(find canary-manual/track-a -type f -name '*.yaml' | sort)
+check "pdb no PodDisruptionBudget in track-a selects canary" \
+  node -e "$PDB_NO_CANARY_SCRIPT" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then

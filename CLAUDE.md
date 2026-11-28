@@ -56,8 +56,9 @@ bash scripts/validate.sh      # 或 npm run validate
     `SPRING_CONFIG_ADDITIONAL_LOCATION`。**在這個 repo 那是錯的**：US-006 已改成
     `SPRING_CONFIG_LOCATION`（replace 語意），validate.sh 的檢查 [6] 會擋改回去的寫法。
     兩份說法衝突時以這份和 CANARY-COMPLETE.md 為準。
-  - **3.9 的 `base/04-poddisruptionbudget.yaml` 還不存在**（目標 selector 要帶
-    `version: stable`），由目前的 run（`ralph/go-live-blockers`）的 US-106 處理。
+  - 3.9 的 stable PDB（`base/04-poddisruptionbudget.yaml`，US-106，檢查 [14]）已落地。
+    **改 stable 的 `replicas` 或 pod template labels 時要回頭看 PDB** —— `replicas` 必須 >
+    `minAvailable`，selector 不得選到 canary（canary 只有 1 個 pod，被 PDB 保護就 drain 不動）。
     3.4 的 VS【修正】（US-104，檢查 [12]）與 3.3 的 DR 親和 cookie `epmm-affinity`／
     `ttl ≥ session timeout`（US-105，檢查 [13]）已落地。**改 ConfigMap 的
     `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
