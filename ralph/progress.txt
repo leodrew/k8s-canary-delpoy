@@ -75,3 +75,16 @@ Started: (not yet run)
 - COMMITTEE: PASS (3/3 approve, 0 vetoes)；nits：YAML 內引文未逐條標頁、PDB_NO_CANARY_SCRIPT 自己的讀檔迴圈、只掃 *.yaml、「最多 1 個不在」在已有 pod 不健康時的前提未寫
 - Learnings：WebFetch 子代理只給摘要，逐字引文改抓 kubernetes/website 的 raw markdown（已寫進 patterns.md）
 ---
+## 2026-11-28 - US-107
+- What was implemented: canary-manual/scripts/canary.sh 開頭加「已被取代」橫幅（SOP.md 格式，指向 CANARY-COMPLETE.md 第 5、8 章）；promote / rollback / undo 改成 disabled()：印「這個動作已停用：<原因>；請照 CANARY-COMPLETE.md <章節>」並 exit 1，不跑 kubectl（promote → 5 章步驟 4a；rollback → 8.1 第 1 張牌＋8.2；undo → 8.4 git revert）。用法說明改成以「# 用法：」標記擷取（原本 sed -n '7,15p' 會被橫幅擠歪）。status 不動；verify 只改第 1 條排錯提示（原本叫人把 mesh 加回 VS，與 3.4／6.1 衝突）。
+- deploy / cleanup 行為沒改，但它們**仍假設 US-008 之前的版本化 ConfigMap**（pmc-epmmformquery-config-<版本> ＋ config-version annotation、三處同步），跟現在固定名稱 -stable／-canary ＋ config-hash 對不上 —— 留給完整改寫（US-010）。
+- validate.sh 檢查 [15]：CANARY_SH_SCRIPT（引號感知的註解剝除＋同長度 mask）aspect no-rollout-undo（拿掉引號／反斜線後比對，含跨行續行）、disabled-cmds（三個 cmd_ 函式＋其遞移呼叫的函式不含 kubectl、要有 exit 1；case 分派三個分支存在且只呼叫對應 cmd_；找不到就 FAIL）；runtime（PATH 放假 kubectl，status 當正向對照，三個指令必須 exit 1、輸出「這個動作已停用：…CANARY-COMPLETE.md」、假 kubectl 零呼叫）。
+- CLAUDE.md「已知過時」canary.sh 條改寫成現況；CANARY-COMPLETE.md 第 10 章第 12 項改寫成現況。
+- Files: canary-manual/scripts/canary.sh, scripts/validate.sh, CLAUDE.md, canary-manual/CANARY-COMPLETE.md
+- 反向測：cmd_undo 加 `kubectl rollout undo` → [15] 三項全 FAIL；把 kubectl 搬進 helper 由 cmd_promote 呼叫 → disabled-cmds＋runtime FAIL；只加被註解掉的同一行 → 全 PASS；刪 promote) 分支 → disabled-cmds＋runtime FAIL；review 的四個繞法（rollout "undo"、echo "}" 提早結束本體、helper() 的 { 在下一行、runtime 被用法說明騙過）修正後在副本上全部 FAIL。
+- 本輪是被用量上限中斷後續跑（BASE=55be3b6 取自 .interrupted）；中斷前已完成 canary.sh 改動與 [15] fragment（ralph/tmp-frag15.sh），續跑時拼進 validate.sh。
+- Review round 1: Standards 4 個假 PASS（引號包住的 undo、引號內大括號、{ 換行的函式、runtime 寬鬆比對）＋判斷題（SOP-apply-only 指路、verify 提示叫人加 mesh）；Spec 無阻擋，nit：verify 提示、CANARY-COMPLETE 10 章 #12 過時。全部修正（fix commit）。
+- Review round 2: 無阻擋。剩兩個 fail-closed 的判斷題未修：rollout／undo 分在兩個指令的相鄰行會假 FAIL；heredoc 內的單引號會打亂引號追蹤（大聲 FAIL 而非假 PASS）。Spec nit：橫幅／CLAUDE.md 寫「verify 沒改」但提示文字有改；「兩次都是 stable」比 1064 行（mesh 內隨機落兩軌、B.3 後 403）窄。
+- COMMITTEE: PASS (3/3 approve, 0 vetoes)；nits：verify 提示文字超出「照舊」字面、ch.10 #12 非故事明列、status 正向對照依賴 status 會呼叫 kubectl。
+- Learnings: shell 腳本的掃描檢查要同時做「剝註解」與「遮掉引號內容」兩份同長度字串；用 runtime（PATH 上的假執行檔＋正向對照）補靜態掃描的漏洞。
+---

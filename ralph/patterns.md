@@ -100,8 +100,10 @@
   `y.loadAll()` 之後對整份結果 `JSON.stringify` 再找子字串（keys / values 都掃得到，
   註解掃不到）。理由不是潔癖：這個 repo 的慣例就是在改掉一個設定的地方留一整段註解
   解釋「原本是什麼、為什麼那樣是錯的」，所以 grep 版本會被「自己剛寫的說明註解」打到、
-  變成永遠 FAIL。對 shell 腳本（US-010 的 `canary.sh`）沒有 parser 可用，要另想辦法
-  （先剝掉 `#` 註解再比對），同樣不能直接 grep 整個檔案。
+  變成永遠 FAIL。對 shell 腳本沒有 parser 可用：照檢查 [15] 的 `CANARY_SH_SCRIPT` ——
+  引號感知地剝掉 `#` 註解（`code`），另做一份同長度、引號內容換成空白的 `mask` 給「找函式定義／配對
+  大括號」用（否則 `echo "}"` 會讓本體提早結束），比對字串前先拿掉引號與反斜線（`rollout "undo"`）；
+  再加一道 runtime（PATH 最前面放假執行檔、記錄被呼叫，配一個正向對照證明假執行檔有生效）補靜態掃描的漏洞。
 
 - **一份 Deployment 屬於哪一軌，以 pod template 的 `version` label 為準**（不是檔名、
   也不是 `metadata.name`）。DestinationRule 是拿它分 subset 的，所以改了它 Istio 立刻
