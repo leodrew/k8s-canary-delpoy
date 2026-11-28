@@ -2460,8 +2460,11 @@ check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_s
 #     namespace。期望值從 TRACK_A_DEPLOYMENTS 讀（以 pod template 的 version label
 #     分軌），不寫死 labels；namespace 也要跟 Deployment 一致。action 要明寫 ALLOW。
 #   ap-principals：每一條 rule 都要有 from、每一個 source 都要有非空的 principals，
-#     而且不得含 "*"。ALLOW policy 裡只要有一條 rule 比對得到任意來源（沒有 from、
-#     source 只寫 namespaces、principals 是 "*" 或 "*/ns/..."），整份就等於全部放行。
+#     而且不得含 "*"。多個 rule／from 之間是 OR：只要有一條比對得到 gateway 以外的來源
+#     （沒有 from ＝任何來源；source 只寫 namespaces ＝那個 namespace 的所有來源；
+#     principals 含萬用字元），整份就放寬到那些來源。所以也要求「等於目標集合」：
+#     全部 rule 裡的 principal 只能有【一個】值，而且它的 namespace 不得是 BFF 自己的
+#     namespace（gateway 不會跟 BFF 同 namespace；寫成 ea-pmc 的某個 SA 就是放行內部呼叫）。
 #     principal 必須長成 <trust-domain>/ns/<ns>/sa/<sa>：值本身【無法】在這裡驗證
 #     （要看叢集，4.1 第 (5) 項），但至少擋得住寫成 SA 名稱、SPIFFE URI 之類一定比對不到的形狀。
 #   vs-no-mesh：VS 的 gateways 含 mesh（或空的＝只綁 mesh）就 FAIL。跟 [12] 的 no-mesh
@@ -2482,12 +2485,14 @@ const [paFile, apFile, vsFile, aspect, ...depFiles] = process.argv.slice(1);
 
 let failed = false;
 function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
-function loadKind(file, kind) {
+// B.3；Istio < 1.22 的叢集改 v1beta1 時，這裡一起改
+const SEC_V1 = "security.istio.io/v1";
+function loadKind(file, kind, apiVersion) {
   if (!fs.existsSync(file)) { console.error(file + " 不存在（B.3 的 " + kind + "）"); process.exit(1); }
   const doc = y.loadAll(fs.readFileSync(file, "utf8")).filter(Boolean).find(d => d.kind === kind);
   if (!doc || !doc.spec) { console.error(file + ": 找不到 kind: " + kind + " 或它沒有 spec"); process.exit(1); }
-  if (doc.apiVersion !== "security.istio.io/v1" && kind !== "VirtualService") {
-    console.error(file + ": apiVersion = " + doc.apiVersion + "，應該是 security.istio.io/v1（B.3）");
+  if (apiVersion && doc.apiVersion !== apiVersion) {
+    console.error(file + ": apiVersion = " + doc.apiVersion + "，應該是 " + apiVersion + "（B.3）");
     console.error("  Istio < 1.22 的叢集才改 v1beta1，那時連這項檢查一起改。");
     process.exit(1);
   }
@@ -2533,7 +2538,7 @@ function checkNs(file, obj, tracks) {
 
 if (aspect === "ap-selector") {
   const tracks = tracksOf();
-  const ap = loadKind(apFile, "AuthorizationPolicy");
+  const ap = loadKind(apFile, "AuthorizationPolicy", SEC_V1);
   checkNs(apFile, ap, tracks);
   if (ap.spec.action !== "ALLOW") {
     fail(apFile + ": spec.action = " + JSON.stringify(ap.spec.action) + "，應該明寫 ALLOW（B.3）。");
@@ -2562,7 +2567,9 @@ if (aspect === "ap-selector") {
 }
 
 if (aspect === "ap-principals") {
-  const ap = loadKind(apFile, "AuthorizationPolicy");
+  const tracks = tracksOf();
+  const ap = loadKind(apFile, "AuthorizationPolicy", SEC_V1);
+  const seen = new Set();
   const rules = ap.spec.rules;
   if (!Array.isArray(rules) || rules.length === 0) {
     // ALLOW ＋ 沒有 rules 等於什麼都不放行（連 gateway 都 403）；這裡一樣擋
@@ -2588,20 +2595,33 @@ if (aspect === "ap-principals") {
       for (const v of p) {
         if (typeof v !== "string" || v.includes("*")) {
           fail(where + ".from[" + j + "] 的 principal " + JSON.stringify(v) + " 含萬用字元 * 或不是字串",
-            "  ALLOW policy 裡的萬用字元等於放行所有有 sidecar 的來源。只能寫 ingress gateway 的 principal（B.3）。");
+            "  萬用字元會把放行範圍放寬到 gateway 以外（\"*\" 是任何經過 mTLS 驗證的來源）。只能寫 ingress gateway 的 principal（B.3）。");
         } else if (!SHAPE.test(v)) {
           fail(where + ".from[" + j + "] 的 principal " + JSON.stringify(v)
             + " 不是 <trust-domain>/ns/<namespace>/sa/<serviceaccount> 的形狀",
             "  形狀不對永遠比對不到 → 正式流量全部 403。實際值照 CANARY-COMPLETE.md 4.1 第 (5) 項查。");
+        } else {
+          seen.add(v);
         }
       }
     });
   });
+  if (seen.size > 1) {
+    fail(apFile + ": principals 出現 " + seen.size + " 個不同的值：" + JSON.stringify([...seen]),
+      "  只能有 ingress gateway 那一個（B.3）。多一個就是多放行一個繞過 gateway 與 cookie 閘門的來源。");
+  }
+  const bffNs = tracks.stable.ns;
+  for (const v of seen) {
+    if (v.split("/")[2] === bffNs) {
+      fail(apFile + ": principal " + JSON.stringify(v) + " 的 namespace 是 BFF 自己的 " + bffNs,
+        "  ingress gateway 不在這個 namespace；放行 " + bffNs + " 的 SA 等於放行內部直接呼叫（B.3）。");
+    }
+  }
   process.exit(failed ? 1 : 0);
 }
 
 if (aspect === "vs-no-mesh") {
-  const vs = loadKind(vsFile, "VirtualService");
+  const vs = loadKind(vsFile, "VirtualService", null);
   const gws = vs.spec.gateways;
   if (!Array.isArray(gws) || gws.length === 0) {
     fail(vsFile + ": spec.gateways 是空的 —— Istio 會把它當成只綁 mesh。");
@@ -2617,7 +2637,7 @@ if (aspect === "vs-no-mesh") {
 
 if (aspect === "pa-mode") {
   const tracks = tracksOf();
-  const pa = loadKind(paFile, "PeerAuthentication");
+  const pa = loadKind(paFile, "PeerAuthentication", SEC_V1);
   checkNs(paFile, pa, tracks);
   const OK = ["PERMISSIVE", "STRICT"];
   const mode = pa.spec.mtls && pa.spec.mtls.mode;

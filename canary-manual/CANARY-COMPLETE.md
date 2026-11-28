@@ -705,6 +705,14 @@ kubectl -n istio-system get cm istio -o jsonpath='{.data.mesh}' | grep -i trustD
 #     （05 的 name: default 會覆寫同名物件；既有、選得到這支 BFF 的 ALLOW policy
 #      只要比對到就放行 —— 它比 06 寬，06 就等於沒寫）
 kubectl -n ea-pmc get peerauthentication,authorizationpolicy
+
+# (6) kubelet 探針的改寫（probe rewrite）沒被關掉（附錄 B.3）
+#     kubelet 沒有 mesh 身分，探針能通過 06 的 AuthorizationPolicy 是靠 Istio 預設的
+#     探針改寫（由 sidecar 代為探測）。被關掉時探針會被擋、pod 永遠不 Ready。
+#     pod 層級：annotation sidecar.istio.io/rewriteAppHTTPProbers 不得是 "false"
+grep -n rewriteAppHTTPProbers track-a/release/2*-deployment-*.yaml || echo "  沒有覆寫（沿用全域設定）"
+#     全域：注入設定裡的 rewriteAppHTTPProbe 不得是 false
+kubectl -n istio-system get cm istio-sidecar-injector -o jsonpath='{.data.values}' | grep -o '"rewriteAppHTTPProbe":[a-z]*'
 ```
 
 ### 4.2 套用順序

@@ -10,12 +10,13 @@
 #
 # 【ALLOW 的語意】Istio 官方：workload 只要有任何一份 ALLOW policy，請求就必須
 #   比對到其中一份才放行，否則拒絕。所以這份不需要另寫一份 DENY。
-#   反過來說，下面任何一條規則一旦變寬（拿掉 from、principals 寫成 "*"、
-#   多加一個不帶 principals 的 source），就等於整份失效、所有來源都放行 ——
-#   而且不會有任何症狀。scripts/validate.sh 的檢查 [16] 擋這幾種寫法。
+#   反過來說，規則之間是 OR：任何一條一旦變寬（拿掉 from ＝任何來源、principals
+#   寫成 "*" ＝任何經 mTLS 驗證的來源、多加一個只寫 namespaces 的 source ＝那個
+#   namespace 的所有來源、多列一個 principal），放行範圍就跟著變寬 —— 而且不會有
+#   任何症狀。scripts/validate.sh 的檢查 [16] 擋這幾種寫法。
 #
 # 【principal 只有在 mTLS 上才有】官方對 principals 的說明："This field requires
-#   mTLS enabled"。gateway 與 BFF 都有 Envoy，Istio 的 auto mTLS 讓它們之間走 mTLS；
+#   mTLS enabled and is the same as the `source.principal` attribute."gateway 與 BFF 都有 Envoy，Istio 的 auto mTLS 讓它們之間走 mTLS；
 #   05-peerauthentication.yaml 的 mode 不得是 DISABLE，否則連 gateway 都比對不到、
 #   正式流量全部 403。
 #
@@ -33,7 +34,7 @@
 #
 # 【探針】kubelet 不是 mesh 內的 workload、沒有 principal。探針能通過是靠 Istio
 #   預設的 HTTP 探針改寫（由 sidecar 代為探測）。叢集或 pod 關掉這個改寫時，
-#   探針會被這份擋下、pod 永遠不 Ready（PRD Open Question 3）。
+#   探針會被這份擋下、pod 永遠不 Ready（PRD Open Question 3；4.1 第 (6) 項）。
 #
 # 【stable 與 canary 共用同一個 ServiceAccount】（00-serviceaccount.yaml，B.3）
 #   所以 policy 無法用 principal 區分兩軌；selector 只用 app label，刻意同時

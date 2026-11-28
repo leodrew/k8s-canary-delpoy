@@ -4,15 +4,14 @@
 # 【它跟 06-authorizationpolicy.yaml 是一組】AuthorizationPolicy 用 principal
 #   （對方憑證裡的 SPIFFE 身分）決定誰能進來，而 principal 只有在 mTLS 連線上
 #   才存在 —— Istio 官方對 principals 欄位的說明："This field requires mTLS
-#   enabled"。這份檔案決定 ea-pmc 的 sidecar 收不收 mTLS／明文。
+#   enabled and is the same as the `source.principal` attribute."這份檔案決定 ea-pmc 的 sidecar 收不收 mTLS／明文。
 #
 # 【為什麼是 PERMISSIVE、不是 STRICT】（B.3：先觀察一段時間再切 STRICT）
 #   PERMISSIVE：mTLS 與明文都收。STRICT：只收 mTLS。
 #   這份是 namespace 層級的 policy（沒有 selector），套用到
 #   ea-pmc 裡【所有】有 sidecar 的 workload，不只這支 BFF。直接上 STRICT 的話，
 #   任何沒有 sidecar 的呼叫方（沒注入的 pod、namespace 外沒有 sidecar 的舊服務）
-#   連到 ea-pmc 的任何服務都會【全部斷線】，
-#   而且斷線發生在連線層，app 的 log 什麼都看不到。
+#   連到 ea-pmc 的任何服務都會【全部斷線】。
 #   對這支 BFF 本身而言，06 那份 AuthorizationPolicy 已經只放行 gateway 的
 #   principal，明文呼叫沒有 principal、本來就會被拒；PERMISSIVE 是為了不波及
 #   namespace 裡的其他 workload。
@@ -20,10 +19,11 @@
 # 【切 STRICT 的條件】（全部成立才切，切的時候只改這一行）
 #   1. ea-pmc 裡每個 workload 的每個呼叫方都有 sidecar（或是 ingress gateway）。
 #      觀察方法：Istio 標準指標 istio_requests_total 的 connection_security_policy
-#      label，觀察期內打進 ea-pmc 的請求只剩 mutual_tls。
+#      label —— 只看 reporter="destination" 的那一份（官方：從 source 回報的一律是
+#      unknown），觀察期內打進 ea-pmc 的請求只剩 mutual_tls。
 #   2. kubelet 探針沒被擋：Istio 預設會改寫 HTTP 探針、由 sidecar 代為探測。
 #      若叢集或 pod 關掉了這個 rewrite，STRICT 之下 kubelet 的明文探針會失敗，
-#      pod 永遠不 Ready（PRD Open Question 3）。
+#      pod 永遠不 Ready（PRD Open Question 3；CANARY-COMPLETE.md 4.1 第 (6) 項）。
 #   3. namespace 裡其他服務的擁有者知情 —— 這份影響的是整個 namespace。
 #
 # 【不可以是 DISABLE】DISABLE 等於關掉 mTLS：06 那份 AuthorizationPolicy 的
