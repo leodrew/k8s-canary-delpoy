@@ -311,9 +311,11 @@ spec:
 canary 的 pod 之間隨機分配。那個風險是真的，但使用者 2026-11-28 確認公司叢集的
 VirtualService 都沒有綁 `mesh` —— 沒有任何 mesh 內的呼叫需要靠這支 VS 分軌。
 所以解法改成**讓內部呼叫根本進不來**：附錄 B.3 的 AuthorizationPolicy（US-108 落地）只允許
-ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫一律 403，自然也不會
-「隨機打到 canary」；VS 只負責 gateway 進來的流量。反過來說，**要加回 `mesh`
-之前必須先改那份 AuthorizationPolicy**，否則 mesh 內呼叫照樣一律 403。
+ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫會被 403，自然也不會
+「隨機打到 canary」；VS 只負責 gateway 進來的流量。例外：這個環境的 gateway 用
+`ea-pmc` 的 SA `default`，同 namespace 裡同樣用 `default` 跑的 pod 身分相同、會被
+放行（見 B.3 的說明）。反過來說，**要加回 `mesh` 之前必須先改那份
+AuthorizationPolicy**，否則 mesh 內呼叫照樣被 403。
 
 **`【修正】` 規則 1 加 `uri: prefix: /gui_epmmFormQuery`。**
 原本規則 1 只比對 cookie，沒有路徑條件。這代表握有 cookie 的人，對
@@ -886,7 +888,8 @@ curl -sS -o /dev/null -D - "$URL" | grep -iE 'cache-control|etag'
 
 **不要從 cluster 內部（`kubectl run curl ... http://pmc-epmmformquerygui-svc:8080/...`）測路由。**
 3.4 的 VirtualService 不綁 `mesh`，內部呼叫本來就不套用這裡的路由規則；附錄 B.3 的
-AuthorizationPolicy 落地之後，內部呼叫更是一律 403。那個測法拿到的結果跟分軌是否正常無關。
+AuthorizationPolicy 落地之後，大多數內部呼叫還會被 403（在 `ea-pmc` 用 SA `default` 跑的
+curl pod 跟 gateway 同身分、會被放行，但一樣不套用 VS 路由）。那個測法拿到的結果跟分軌是否正常無關。
 
 上面 1、2 兩次都是 stable、或完全沒有 header，最可能的三個原因：
 

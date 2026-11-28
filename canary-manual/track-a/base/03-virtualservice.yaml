@@ -17,9 +17,10 @@
 #   舊版說「一定要有 mesh，否則內部呼叫會隨機打到 canary」—— 那個風險是真的，
 #   但解法不是讓 VS 去管內部呼叫，而是【內部呼叫根本不該進得來】：
 #   06-authorizationpolicy.yaml（US-108）只允許 ingress gateway 的 principal
-#   打 BFF，繞過 gateway 的呼叫一律 403，自然也不會「隨機打到 canary」。
+#   打 BFF，繞過 gateway 的呼叫會被 403，自然也不會「隨機打到 canary」（例外：
+#   ea-pmc 裡跟 gateway 同用 SA default 的 pod 身分相同、會被放行，見 06 檔頭）。
 #   要加回 mesh 之前，先改那份 AuthorizationPolicy —— 否則 mesh 內的呼叫照樣
-#   一律 403，加回來的 mesh 路由等於沒用。scripts/validate.sh 的檢查 [12]
+#   被 403，加回來的 mesh 路由等於沒用。scripts/validate.sh 的檢查 [12]
 #   擋的是 gateways 裡出現 mesh，FAIL 訊息會提醒這一點。
 # =============================================================================
 apiVersion: networking.istio.io/v1

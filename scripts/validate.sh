@@ -1663,8 +1663,9 @@ done
 #        route 層級的，canary 回來的東西也會被貼上 x-app-track: stable ——
 #        一放量，SOP 唯一的驗證訊號就開始說謊。
 #     4. gateways 加回 mesh。使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh；
-#        內部呼叫改由 US-108 的 AuthorizationPolicy 擋在門外（一律 403）。
-#        只把 mesh 加回來、不改 AP，mesh 路由服務的是一群一律被 403 的呼叫者。
+#        內部呼叫改由 US-108 的 AuthorizationPolicy 擋在門外（403；跟 gateway 同用
+#        SA default 的 ea-pmc pod 除外，見 06 檔頭）。只把 mesh 加回來、不改 AP，
+#        mesh 路由服務的大多是會被 403 的呼叫者。
 #     （另外：catch-all 的 default 規則要有 timeout，且等於 primary 的 timeout ——
 #      Istio 的 HTTP 請求 timeout 預設關閉，漏掉就是那一條規則永不逾時。）
 #
@@ -1843,7 +1844,7 @@ if (aspect === "no-mesh") {
     console.error("  使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh（CANARY-COMPLETE.md 3.4）。");
     console.error("  內部呼叫改由 US-108 的 AuthorizationPolicy（只允許 ingress gateway 的");
     console.error("  principal）擋在門外。要加回 mesh，【先】改那份 AuthorizationPolicy ——");
-    console.error("  否則 mesh 內呼叫一律 403，加回來的 mesh 路由等於沒用。");
+    console.error("  否則 mesh 內呼叫（跟 gateway 同 SA 的除外）會被 403，加回來的 mesh 路由等於沒用。");
     process.exit(1);
   }
   if (gws.length === 0) {
@@ -2639,9 +2640,11 @@ if (aspect === "ap-principals") {
   // 跟 CANARY-COMPLETE.md 附錄 B.3 的 YAML 互相對照（文件是唯一真實來源）
   const doc = fs.readFileSync(DOC_FILE, "utf8").replace(/\r\n/g, "\n");
   const b3 = doc.indexOf("\n### B.3 ");
-  // B.3 之後的第一個 yaml 區塊，而且不能越過下一個標題（否則 B.3 的 YAML 被刪掉時會對到別節）
-  const sec = b3 < 0 ? "" : doc.slice(b3 + 1).split(/\n#{1,3} /)[0];
-  const m = sec.match(/\n```yaml\n([\s\S]*?)\n```/);
+  // B.3 之後的第一個 yaml 區塊，而且區塊開頭之前不能越過下一個標題（否則 B.3 的 YAML
+  // 被刪掉時會對到別節）。只檢查「標題 → fence 開頭」那段：fence 裡行首的 YAML 註解 # 不算標題。
+  const after = b3 < 0 ? "" : doc.slice(b3 + 1);
+  const found = after.match(/\n```yaml\n([\s\S]*?)\n```/);
+  const m = found && !/\n#{1,3} /.test(after.slice(0, found.index + 1)) ? found : null;
   const docAp = m && y.loadAll(m[1]).filter(Boolean).find(d => d.kind === "AuthorizationPolicy");
   const docP = docAp && docAp.spec && Array.isArray(docAp.spec.rules)
     ? [...new Set(docAp.spec.rules.flatMap(r => (r.from || []).flatMap(f => (f.source && f.source.principals) || [])))]

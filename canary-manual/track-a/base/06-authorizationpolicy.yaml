@@ -17,7 +17,8 @@
 #   任何症狀。scripts/validate.sh 的檢查 [16] 擋這幾種寫法。
 #
 # 【principal 只有在 mTLS 上才有】官方對 principals 的說明："This field requires
-#   mTLS enabled and is the same as the `source.principal` attribute."gateway 與 BFF 都有 Envoy，Istio 的 auto mTLS 讓它們之間走 mTLS；
+#   mTLS enabled and is the same as the `source.principal` attribute."
+#   gateway 與 BFF 都有 Envoy，Istio 的 auto mTLS 讓它們之間走 mTLS；
 #   05-peerauthentication.yaml 的 mode 不得是 DISABLE，否則連 gateway 都比對不到、
 #   正式流量全部 403。
 #
