@@ -1,19 +1,35 @@
 #!/usr/bin/env bash
+# =============================================================================
+# ⚠ **已被 CANARY-COMPLETE.md 取代**（../CANARY-COMPLETE.md）。
+#   內容保留供對照，但發布與關閉流程一律以總集手冊第 5、8 章為準。
+#
+#   - promote / rollback / undo 已停用（執行只會印出原因並 exit 1，不跑任何 kubectl）：
+#     promote 與 rollback 都以「canary replicas → 0」收尾，還握著 canary cookie 的人
+#     會吃 503 UH 直到 cookie 過期（8.2）；undo 是 8.3 列為絕對不要做的動作
+#     （還原 pod template 但不還原固定名稱的 ConfigMap，沒有錯誤訊息）。
+#     promote 改照第 5 章步驟 4a、關閉 canary 改照 8.1／8.2、promote 之後的回滾改照 8.4（git revert）。
+#   - deploy / cleanup 行為沒有改，但它們仍假設 US-008 之前的版本化 ConfigMap
+#     （pmc-epmmformquery-config-<版本> ＋ config-version annotation）—— 跟現在 track-a 的
+#     固定名稱 -stable／-canary ＋ config-hash 對不上，不要用；改照第 5 章用 git ＋ apply。
+#   - status 是唯讀的，照舊可用。verify 也沒有改，但它從叢集內直接打 Service，而 3.4 的
+#     VirtualService 不綁 mesh —— 內部呼叫本來就不套用 cookie 路由，結果不能證明 pilot 路由有效。
+#   這個停用由 scripts/validate.sh 的檢查 [15] 擋住被改回去。
+# =============================================================================
 # ⚠ 這個腳本需要 kubectl 的 patch / scale 權限。
 #   如果你的 CD 只能 kubectl apply，用不到這個腳本 —— 改看 ../SOP-apply-only.md。
 # =============================================================================
 # Track A 的 canary 操作腳本（不需要 Argo Rollouts）
 #
 # 用法：
-#   ./canary.sh deploy 1.3.0     # 把新版部署到 canary，正式流量不受影響
+#   ./canary.sh deploy 1.3.0     # 【過時】仍假設版本化 ConfigMap（見腳本開頭橫幅），不要用
 #   ./canary.sh status           # 看兩軌各是什麼版本、幾個 pod、權重多少
-#   ./canary.sh verify           # 驗證 cookie 路由真的有效
-#   ./canary.sh promote          # pilot run 簽核通過 → 把 canary 版本升為 stable
-#   ./canary.sh rollback         # canary 有問題 → 關掉，正式流量本來就沒受影響
-#   ./canary.sh undo             # promote 之後才發現問題 → 回退 stable 到上一版
-#   ./canary.sh cleanup          # 清理舊的 ConfigMap（保留最近 3 個版本）
+#   ./canary.sh verify           # 驗證 cookie 路由（從叢集內打，見腳本開頭橫幅）
+#   ./canary.sh promote          # 【已停用】改照 CANARY-COMPLETE.md 第 5 章步驟 4a
+#   ./canary.sh rollback         # 【已停用】改照 CANARY-COMPLETE.md 8.1／8.2
+#   ./canary.sh undo             # 【已停用】改照 CANARY-COMPLETE.md 8.4（git revert）
+#   ./canary.sh cleanup          # 【過時】仍假設版本化 ConfigMap（見腳本開頭橫幅），不要用
 #
-# 【重要】ConfigMap 是版本化的，所以 deploy 和 promote 都會同時處理三個地方：
+# 【以下是 US-008 之前的設計，留作對照】ConfigMap 是版本化的，所以 deploy 和 promote 都會同時處理三個地方：
 #   1. container image tag
 #   2. volumes[0].configMap.name
 #   3. pod template annotation config-version
@@ -114,54 +130,30 @@ cmd_verify() {
   echo "  3. cookie 規則沒有放在 VirtualService 的 match 最前面"
 }
 
+# --- 已停用的三個指令（US-107）-------------------------------------------------
+# 原本的實作以 kubectl patch／scale／rollout undo 直接改叢集，三條都會造成
+# CANARY-COMPLETE.md 8.2／8.3 描述的事故，所以本體只剩「印原因 → exit 1」。
+# 原始實作在 git 歷史裡（US-107 之前的 commit），要對照時去那裡看，不要貼回來 ——
+# scripts/validate.sh 檢查 [15] 會擋：這三個函式（以及它們呼叫的任何函式）裡出現
+# kubectl、或任何可執行行出現 rollout undo，都會 FAIL。
+disabled() {
+  echo "這個動作已停用：$1；請照 CANARY-COMPLETE.md $2" >&2
+  exit 1
+}
+
 cmd_promote() {
-  local canary_img canary_cm stable_img stable_cm ver
-  canary_img="$(get_image "$CANARY")"
-  canary_cm="$(get_config "$CANARY")"
-  stable_img="$(get_image "$STABLE")"
-  stable_cm="$(get_config "$STABLE")"
-
-  [ -n "$canary_img" ] || die "找不到 canary deployment"
-  [ "$canary_img" != "$stable_img" ] || die "canary 與 stable 已是同一版（${stable_img}），不需要 promote"
-
-  ver="${canary_img##*:}"
-
-  echo "==> 目前 stable : ${stable_img}"
-  echo "                  ${stable_cm}"
-  echo "==> 升級為      : ${canary_img}"
-  echo "                  ${canary_cm}"
-  echo ""
-  echo "確認 pilot run 已經簽核通過？這會讓「全部正式使用者」換到新版本。"
-  read -r -p "輸入 yes 繼續: " ans
-  [ "$ans" = "yes" ] || { echo "已取消"; exit 0; }
-
-  patch_deploy "$STABLE" "$ver"
-  kubectl -n "$NS" rollout status "deploy/${STABLE}" --timeout=15m
-
-  echo ""
-  echo "promote 完成："
-  echo "  image  : $(get_image "$STABLE")"
-  echo "  config : $(get_config "$STABLE")"
-  echo ""
-  echo "縮掉 canary 以釋放資源..."
-  kubectl -n "$NS" scale "deploy/${CANARY}" --replicas=0
-  echo ""
-  echo "稍後若發現問題，執行： $0 undo"
+  disabled "promote 以 canary replicas=0 收尾，還握著 canary cookie 的人會吃 503 UH 直到 cookie 過期（8.2）；它也還在改版本化 ConfigMap 的名字與 config-version，跟現在的固定名稱 ConfigMap 對不上" \
+    "第 5 章步驟 4a（先讓 canary 變無害、排空之後才縮）"
 }
 
 cmd_rollback() {
-  echo "==> 關閉 canary（正式流量本來就沒進 canary，使用者不受影響）"
-  kubectl -n "$NS" scale "deploy/${CANARY}" --replicas=0
-  echo "完成。stable 仍是 $(get_image "$STABLE")"
+  disabled "rollback 直接把 canary 縮成 0，還握著 canary cookie 的人會吃 503 UH 直到 cookie 過期（8.2）" \
+    "8.1 第 1 張牌與 8.2（image 改回 stable 版 + APP_CANARY_ENABLED=false、replicas 維持 1，排空之後才縮）"
 }
 
 cmd_undo() {
-  echo "==> 回退 stable 到上一個版本（image 與 ConfigMap 引用會一起還原）"
-  kubectl -n "$NS" rollout undo "deploy/${STABLE}"
-  kubectl -n "$NS" rollout status "deploy/${STABLE}" --timeout=15m
-  echo "完成："
-  echo "  image  : $(get_image "$STABLE")"
-  echo "  config : $(get_config "$STABLE")"
+  disabled "undo 會還原 pod template（含舊的 config-hash）卻不還原固定名稱的 ConfigMap，pod 用舊 annotation 掛到新設定、沒有錯誤訊息（8.3 列為絕對不要做）" \
+    "8.4（git revert promote 的 commit 再 apply）"
 }
 
 cmd_cleanup() {
@@ -212,7 +204,9 @@ case "${1:-}" in
   undo)     cmd_undo ;;
   cleanup)  cmd_cleanup ;;
   *)
-    sed -n '7,15p' "$0" | sed 's/^# \{0,1\}//'
+    # 印出開頭的「用法：」區塊。用標記而不是行號：前面加了橫幅之後，原本的
+    # '7,15p' 會印到橫幅中段、看不到【已停用】的標示。
+    sed -n '/^# 用法：/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

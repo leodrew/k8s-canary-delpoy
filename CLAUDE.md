@@ -49,9 +49,11 @@ bash scripts/validate.sh      # 或 npm run validate
   - `bffautocanarydesign.md` —— 設計提案，不是操作手冊；`k8s-ecosystem-guide.md` ——
     onboarding ＋ 速查；`tasks/prd-*.md` —— 原始需求。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
-  - `canary-manual/scripts/canary.sh` 仍假設 US-008 之前的版本化 ConfigMap 與
-    `config-version` annotation（「三處同步」），也還留著造成 outage 的指令 ——
-    那是 `ralph/prd.json` 裡尚未完成的 US-010。
+  - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅（US-107）：`promote`／`rollback`／`undo`
+    已停用（印原因 ＋ exit 1、不跑 kubectl；檢查 [15] 擋復活，含「搬進 helper 再呼叫」）。
+    `status` 唯讀照舊；`verify` 沒改，但它從叢集內打 Service，而 VS 不綁 mesh，結果不能證明
+    pilot 路由有效。`deploy`／`cleanup` 沒改、**仍假設 US-008 之前的版本化 ConfigMap 與
+    `config-version` annotation**（「三處同步」）—— 不要用，完整改寫是尚未完成的 US-010。
   - 上層 `dev/CLAUDE.md`（描述 Spring 專案）說 Deployment 用
     `SPRING_CONFIG_ADDITIONAL_LOCATION`。**在這個 repo 那是錯的**：US-006 已改成
     `SPRING_CONFIG_LOCATION`（replace 語意），validate.sh 的檢查 [6] 會擋改回去的寫法。

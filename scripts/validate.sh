@@ -2264,6 +2264,178 @@ mapfile -t TRACK_A_ALL_YAML < <(find canary-manual/track-a -type f -name '*.yaml
 check "pdb no PodDisruptionBudget in track-a selects canary" \
   node -e "$PDB_NO_CANARY_SCRIPT" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
 
+# =============================================================================
+# 檢查 15：canary.sh 的 promote / rollback / undo 已停用（US-107，CANARY-COMPLETE.md 8.2／8.3）
+# =============================================================================
+# 這個檢查在防什麼：
+#   canary-manual/scripts/canary.sh 原本的 promote / rollback 以 `kubectl scale ... --replicas=0`
+#   收尾（8.2：還握著 canary cookie 的人吃 503 UH 卡到 cookie 過期），undo 則是
+#   `kubectl rollout undo`（8.3 列為絕對不要做：還原 pod template 卻不還原固定名稱的
+#   ConfigMap，沒有錯誤訊息）。US-107 把三個指令改成「印原因 → exit 1」。
+#   會讓它們復活的路徑是「從 git 歷史或別的腳本把舊實作貼回來」—— 貼回來不會有任何
+#   症狀，直到有人照著跑、製造一次 outage。
+#
+# 為什麼不 grep：
+#   這支腳本的橫幅與停用說明本身就寫著 `rollout undo`、`replicas=0`、`kubectl` 這些字，
+#   grep 會被自己的說明文字打到、變成永遠 FAIL。shell 沒有 parser 可用，所以這裡先用一個
+#   認得引號的小掃描器剝掉註解（`#` 只有在引號外、且位於字首時才是註解；`${x#y}`、`$#`
+#   不是），再對剩下的可執行內容下斷言。
+#
+# 三種斷言：
+#   no-rollout-undo   剝掉註解後，整支腳本任何地方都不得出現 `rollout undo`
+#                     （含 `rollout \` 換行接 `undo`）。所以停用訊息刻意不寫這兩個字連在一起。
+#   disabled-cmds     cmd_promote / cmd_rollback / cmd_undo 三個函式必須存在，而且它們的本體
+#                     ——連同它們**呼叫到的任何函式**（遞移展開）—— 都不含 `kubectl`、要有 `exit 1`；
+#                     case 分派的 promote) / rollback) / undo) 三個分支必須存在、只呼叫對應的
+#                     cmd_ 函式。只檢查函式本體的話，把舊實作搬進一個 helper 再呼叫它就繞過去了；
+#                     分派分支查不到就 FAIL（不 skip：改個名字就讓檢查靜靜消失，是永遠綠燈的另一種長相）。
+#   runtime           真的跑一次：PATH 最前面放一支假的 kubectl（被呼叫就記一筆），對三個指令
+#                     各跑一次，必須 exit 1、印出「已停用」與 CANARY-COMPLETE.md、而且假 kubectl
+#                     一次都沒被叫到。先跑一次 status 當正向對照 —— 它照舊會呼叫 kubectl，
+#                     假 kubectl 沒被記到就代表這個測法本身失效（例如 PATH 沒生效），也算 FAIL。
+#                     只用 mktemp -d ＋ bash，不經過 node，避開 node 看不見 /tmp 的坑。
+echo "== [15] canary.sh：promote / rollback / undo 已停用、不跑 kubectl、沒有 rollout undo =="
+
+CANARY_SH="canary-manual/scripts/canary.sh"
+
+CANARY_SH_SCRIPT='
+const fs = require("fs");
+const [file, aspect] = process.argv.slice(1);
+if (!fs.existsSync(file)) { console.error(file + " 不存在 —— 被搬走或改名了？[15] 無從檢查。"); process.exit(1); }
+const src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+
+// --- 剝掉註解：認得單引號、雙引號、反斜線跳脫；# 只有在引號外且位於字首時才是註解 ---
+let code = "", q = null;
+for (let i = 0; i < src.length; i++) {
+  const c = src[i];
+  if (q === "\x27") { code += c; if (c === "\x27") q = null; continue; }
+  if (c === "\\") { code += c + (src[i + 1] || ""); i++; continue; }
+  if (q === "\"") { code += c; if (c === "\"") q = null; continue; }
+  if (c === "\x27" || c === "\"") { q = c; code += c; continue; }
+  if (c === "#" && (i === 0 || /[\s;|&(]/.test(src[i - 1]))) {
+    while (i < src.length && src[i] !== "\n") i++;
+    code += "\n";
+    continue;
+  }
+  code += c;
+}
+
+if (aspect === "no-rollout-undo") {
+  const lines = code.split("\n");
+  const bad = [];
+  lines.forEach((l, i) => { if (/\brollout(\s|\\\n)+undo\b/.test(l + "\n" + (lines[i + 1] || ""))
+    && /\brollout\b/.test(l)) bad.push((i + 1) + ": " + l.trim()); });
+  if (bad.length) {
+    console.error(file + ": 可執行的內容出現 rollout undo（註解已排除）：");
+    for (const b of bad) console.error("  " + b);
+    console.error("  8.3 列為絕對不要做：還原 pod template（含舊 config-hash）卻不還原固定名稱的 ConfigMap，沒有錯誤訊息。");
+    console.error("  promote 之後的回滾照 8.4 用 git revert。");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+if (aspect === "disabled-cmds") {
+  // 函式定義：name() { ... } 或 function name { ... }；本體用大括號配對切出來
+  const funcs = {};
+  const re = /^[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\(\))?[ \t]*\{/gm;
+  let m;
+  while ((m = re.exec(code))) {
+    if (!/\(\)/.test(m[0]) && !/^\s*function/.test(m[0])) continue;
+    let depth = 1, j = re.lastIndex;
+    for (; j < code.length && depth > 0; j++) {
+      if (code[j] === "{") depth++; else if (code[j] === "}") depth--;
+    }
+    funcs[m[1]] = code.slice(re.lastIndex, j - 1);
+  }
+  const names = Object.keys(funcs);
+  function reach(text, seen) {
+    for (const n of names) {
+      if (!seen.has(n) && new RegExp("(^|[^A-Za-z0-9_$-])" + n + "([^A-Za-z0-9_-]|$)", "m").test(text)) {
+        seen.add(n); reach(funcs[n], seen);
+      }
+    }
+    return seen;
+  }
+  let failed = false;
+  function fail(...ls) { for (const l of ls) console.error(l); failed = true; }
+  function inspect(label, text, needExit) {
+    const used = [...reach(text, new Set())];
+    const all = [text, ...used.map(n => funcs[n])].join("\n");
+    const via = used.length ? "（含它呼叫到的函式：" + used.join(", ") + "）" : "";
+    if (/\bkubectl\b/.test(all)) {
+      fail(file + ": " + label + via + " 會執行 kubectl。",
+        "  promote／rollback 以 canary replicas=0 收尾 → 503 UH 卡到 cookie 過期（8.2）；undo 是 8.3 禁止的動作。",
+        "  這三個指令只能印原因並 exit 1；正確流程是 CANARY-COMPLETE.md 第 5 章步驟 4a、8.1／8.2、8.4。");
+    }
+    if (needExit && !/\bexit[ \t]+1\b/.test(all)) {
+      fail(file + ": " + label + via + " 沒有 exit 1 —— 停用的指令要以非 0 結束，CI 或包裝腳本才知道它沒做事。");
+    }
+  }
+  const pairs = { promote: "cmd_promote", rollback: "cmd_rollback", undo: "cmd_undo" };
+  for (const [sub, fn] of Object.entries(pairs)) {
+    if (!(fn in funcs)) {
+      fail(file + ": 找不到函式 " + fn + "() —— 改名或刪掉了？無從確認 " + sub + " 已停用，不 skip。");
+    } else {
+      inspect(fn + "()", funcs[fn], true);
+    }
+    const arm = new RegExp("^[ \\t]*" + sub + "\\)([^\\n]*?);;", "m").exec(code);
+    if (!arm) {
+      fail(file + ": case 分派裡找不到 \"" + sub + ")\" 分支（要寫成一行、以 ;; 結尾）—— 無從確認它叫的是停用版本。");
+      continue;
+    }
+    if (!new RegExp("(^|[^A-Za-z0-9_])" + fn + "([^A-Za-z0-9_]|$)").test(arm[1])) {
+      fail(file + ": \"" + sub + ")\" 分支是 " + JSON.stringify(arm[1].trim()) + "，沒有呼叫 " + fn + "。");
+    }
+    inspect("\"" + sub + ")\" 分支", arm[1], false);
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("CANARY_SH_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in no-rollout-undo disabled-cmds; do
+  check "canary.sh $aspect" node -e "$CANARY_SH_SCRIPT" "$CANARY_SH" "$aspect"
+done
+
+canary_sh_runtime() {
+  local dir rc out failed=0
+  [ -f "$CANARY_SH" ] || { echo "$CANARY_SH 不存在，無從執行。"; return 1; }
+  dir="$(mktemp -d)" || { echo "mktemp -d 失敗"; return 1; }
+  printf '#!/bin/sh\necho "kubectl $*" >> "%s/called"\n' "$dir" > "$dir/kubectl"
+  chmod +x "$dir/kubectl"
+
+  # 正向對照：status 照舊呼叫 kubectl，假 kubectl 必須被記到，否則這個測法本身沒效
+  PATH="$dir:$PATH" bash "$CANARY_SH" status </dev/null >/dev/null 2>&1
+  if [ ! -s "$dir/called" ]; then
+    echo "正向對照失敗：跑 status 時假 kubectl 沒被呼叫到 —— PATH 上的假 kubectl 沒生效，下面的斷言不可信。"
+    failed=1
+  fi
+  rm -f "$dir/called"
+
+  for sub in promote rollback undo; do
+    out="$(PATH="$dir:$PATH" bash "$CANARY_SH" "$sub" </dev/null 2>&1)"; rc=$?
+    if [ "$rc" -ne 1 ]; then
+      echo "$sub：exit code = $rc，應該是 1（停用的指令要以非 0 結束）"; failed=1
+    fi
+    if [ -e "$dir/called" ]; then
+      echo "$sub：執行了 kubectl —— $(tr '\n' ';' < "$dir/called")"
+      echo "  這三個指令會造成 8.2 的 503 UH 或 8.3 的 rollout undo，只能印原因並 exit 1。"
+      failed=1
+      rm -f "$dir/called"
+    fi
+    case "$out" in
+      *已停用*CANARY-COMPLETE.md*) ;;
+      *) echo "$sub：輸出沒有「這個動作已停用：…；請照 CANARY-COMPLETE.md <章節>」：$out"; failed=1 ;;
+    esac
+  done
+  rm -rf "$dir"
+  return "$failed"
+}
+check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_sh_runtime
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then
