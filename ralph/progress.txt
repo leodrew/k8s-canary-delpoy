@@ -57,3 +57,21 @@ Started: (not yet run)
   [13] 位置在總結前而非頂端標記（與 [10]～[12] 一致）、DR 註解用「」引英文、PROTO 接受 m/h、toSeconds 註解說「被當成 0 或被略過」誇大（實際 FAIL）。
 - Learnings：平行子代理反向測要在副本上跑（已寫進 patterns.md）。
 ---
+## 2026-11-28 - US-106
+- 新增 canary-manual/track-a/base/04-poddisruptionbudget.yaml（policy/v1、minAvailable: 1、selector app + version: stable），
+  檔頭註解：為什麼需要、擋不住的（非自願中斷、滾動更新）、為什麼只保護 stable（canary 1 pod → 零次自願驅逐 → drain 不完），附 K8s 官方逐字引文
+- CANARY-COMPLETE.md：第 2 章目錄樹補 04-；3.9 改寫成現況＋引文與官方 URL
+- validate.sh [14]：PDB_SCRIPT（selector：policy/v1、namespace 同 stable Deployment、matchLabels 非空、⊆ stable template labels、不 ⊆ canary；
+  min-available：≥1 整數、無 maxUnavailable、< stable replicas（沒寫視為 1））＋ PDB_NO_CANARY_SCRIPT（track-a 任何 PDB 都不得選到 canary，FR-5）。
+  stable／canary 以 pod template version label 從 TRACK_A_DEPLOYMENTS 分軌，找不到 → FAIL
+- CLAUDE.md：「已知過時」PDB 條目改成現況；repo 地圖 base/ 補 PDB
+- 反向測（備份→改壞→跑→還原，全部如預期 FAIL，還原後 ALL PASS 156 項）：selector 註解掉 version → selector＋no-canary FAIL；
+  stable replicas 1 → min-available FAIL；replicas 刪掉 → FAIL（預設 1）；selector 加 tier: web → selector FAIL；matchLabels {} → 兩項 FAIL；
+  minAvailable "50%" → FAIL；namespace default → FAIL；另加一份只選 app 的 PDB 檔 → no-canary FAIL
+- Review round 1：Standards 0 hard／5 判斷題（重複的分軌邏輯、canary 雙重 FAIL、CLAUDE.md repo 地圖漏 PDB、[14] 標頭缺故事編號、重複 find）；
+  Spec APPROVE＋2 nit（policy/v1beta1 移除版本、百分比「重新換算」無出處）。修：刪兩個無出處說法、補 CLAUDE.md 地圖與標頭、註明 no-canary 嚴格度。
+  重複邏輯／雙重 FAIL／find 接受為判斷題不改。
+- Review round 2：兩軸 No findings
+- COMMITTEE: PASS (3/3 approve, 0 vetoes)；nits：YAML 內引文未逐條標頁、PDB_NO_CANARY_SCRIPT 自己的讀檔迴圈、只掃 *.yaml、「最多 1 個不在」在已有 pod 不健康時的前提未寫
+- Learnings：WebFetch 子代理只給摘要，逐字引文改抓 kubernetes/website 的 raw markdown（已寫進 patterns.md）
+---

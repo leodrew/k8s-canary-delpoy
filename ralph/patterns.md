@@ -157,6 +157,8 @@
   第 2 輪只剩「大聲 FAIL」的判斷題時就收，上限之後再改就又是一段沒 review 的程式。
 - **平行的 review／committee 子代理會互相踩檔案**（US-105 實測：兩個 reviewer 同時就地改壞＋還原同一份 DR，一方把另一方改壞的版本當成原檔備份）。
   prompt 裡要求反向測只在 repo 內暫存目錄的**副本**上跑 `node -e "$XXX_SCRIPT" <副本...>`，結束後確認 `git status`。
+- **官方頁引文要逐字核對時，抓 raw markdown**（例：`raw.githubusercontent.com/kubernetes/website/main/content/en/docs/...md`）：web-fetch 子代理常只回摘要、不是逐字原文。
+  一次 Bash 呼叫裡連跑多次 validate.sh（每次約 20 秒）會撞 120 秒上限，批次反向測用 `run_in_background`。
 - **反向測時，先確認改壞的位置真的會被檢查讀到**（例如不在被註解掉的區塊、不在 fence 裡），
   否則「該 FAIL 卻 PASS」看起來像檢查壞了，其實是測錯位置。
 
