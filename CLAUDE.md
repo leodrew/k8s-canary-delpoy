@@ -32,7 +32,7 @@ bash scripts/validate.sh      # 或 npm run validate
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
 - **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、VirtualService、stable 的 PDB；極少動）、`release/`（ConfigMap ＋ Deployment；每次
+  DestinationRule、VirtualService、stable 的 PDB、PeerAuthentication、AuthorizationPolicy；極少動）、`release/`（ConfigMap ＋ Deployment；每次
   發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
   ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。
@@ -48,7 +48,26 @@ bash scripts/validate.sh      # 或 npm run validate
     —— 掛「已被取代」橫幅，含已知會造成 503 outage 的步驟（`replicas: 0`、`rollout undo`）。
   - `bffautocanarydesign.md` —— 設計提案，不是操作手冊；`k8s-ecosystem-guide.md` ——
     onboarding ＋ 速查；`tasks/prd-*.md` —— 原始需求。
+- **track-a/base 的上線阻擋項已落地**（`ralph/go-live-blockers`，US-104～US-108）。這些是現況，
+  每項都有 validate.sh 檢查；改到相關欄位時要回頭看的東西：
+  - 3.4 的 VS【修正】（retryOn 不含 5xx、pilot match 同時要 cookie 與 `uri.prefix`、primary 只指 stable、
+    default 帶 timeout、不綁 mesh；檢查 [12]）。
+  - 3.3 的 DR 親和 cookie `epmm-affinity`、`ttl ≥ session timeout`（檢查 [13]）。**改 ConfigMap 的
+    `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
+  - 3.9 的 stable PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。**改 stable 的 `replicas`
+    或 pod template labels 時要回頭看 PDB** —— `replicas` 必須 > `minAvailable`，selector 不得選到
+    canary（canary 只有 1 個 pod，被 PDB 保護就 drain 不動）。
+  - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（檢查 [16]）；
+    06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`，必須等於
+    CANARY-COMPLETE.md B.3 YAML 裡的值（[16] 互相對照）。gateway 跟 BFF 同 namespace，所以同
+    namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
+    兩軌；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
+  - `base/` 是低頻層：依 CANARY-COMPLETE.md 8.1 要單獨 stage、額外簽核，不跟 `release/` 一起 apply。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
+  - `03-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
+    `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
+  - pilot match 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
+    `/gui_epmmFormQueryX`）。這是 3.4 與 spec 的值，要改得先改 CANARY-COMPLETE.md 3.4。
   - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅（US-107）：`promote`／`rollback`／`undo`
     已停用（印原因 ＋ exit 1、不跑 kubectl；檢查 [15] 擋復活，含「搬進 helper 再呼叫」）。
     `status` 唯讀照舊；`verify` 沒改，但它從叢集內打 Service，而 VS 不綁 mesh，結果不能證明
@@ -58,17 +77,6 @@ bash scripts/validate.sh      # 或 npm run validate
     `SPRING_CONFIG_ADDITIONAL_LOCATION`。**在這個 repo 那是錯的**：US-006 已改成
     `SPRING_CONFIG_LOCATION`（replace 語意），validate.sh 的檢查 [6] 會擋改回去的寫法。
     兩份說法衝突時以這份和 CANARY-COMPLETE.md 為準。
-  - 3.9 的 stable PDB（`base/04-poddisruptionbudget.yaml`，US-106，檢查 [14]）已落地。
-    **改 stable 的 `replicas` 或 pod template labels 時要回頭看 PDB** —— `replicas` 必須 >
-    `minAvailable`，selector 不得選到 canary（canary 只有 1 個 pod，被 PDB 保護就 drain 不動）。
-    3.4 的 VS【修正】（US-104，檢查 [12]）與 3.3 的 DR 親和 cookie `epmm-affinity`／
-    `ttl ≥ session timeout`（US-105，檢查 [13]）已落地。**改 ConfigMap 的
-    `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
-  - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`
-    （US-108，檢查 [16]）已落地；06 的 principal 是已確認的 gateway 身分
-    `cluster.local/ns/ea-pmc/sa/default`（gateway 跟 BFF 同 namespace，所以同 namespace 用
-    SA `default` 的 pod 擋不掉）。改 pod template labels 時 AP 的 selector 要同時選得到兩軌；
-    Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
 
 ## Ralph 工作流（`ralph/`）
 
@@ -114,10 +122,12 @@ bash scripts/validate.sh      # 或 npm run validate
   `progress.txt`，還會把新 `progress.txt` 清空。換 run 前先自己把舊的 `prd.json`、
   `progress.txt`、`patterns.md` 複製到 `ralph/archive/<日期>-<舊分支名>/`，再把 `.last-branch`
   改成新分支。`patterns.md` 不會被重置 —— 慣例跨 run 帶過去，換 run 時順手刪掉只適用舊 run 的條目。
-- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，進行中）。把 committee-vote 上線審查
+- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，US-109 是 retro）。把 committee-vote 上線審查
   找到的阻擋項落地到 `canary-manual/track-a/`（VS、DR、PDB、canary.sh、PeerAuthentication／
   AuthorizationPolicy）；spec 是 `tasks/prd-go-live-blockers.md`，沒有帳本，事實依據是
   `CANARY-COMPLETE.md`。這是 manifest run：「改 manifest 就要加檢查」整套規則都適用。
+  回顧在 `tasks/retro-go-live-blockers.md`。教訓：PRD 裡「只有使用者／叢集知道的值」
+  （US-108 的 gateway SA）要在開工前問完，否則故事會空轉一輪，答案還可能推翻已寫好的斷言。
 - **上一個 run：`ralph/guide-explainers`**（封存在 `ralph/archive/2026-11-28-guide-explainers/`），US-097～US-103 全部完成。它在
   `k8s-ecosystem-guide.md` 的既有 Part **新增**概念說明（mesh、mTLS、登入 session、Spring Session
   + Redis、CronJob 的三個「幾份」、公司的 ipPolicy），不是 manifest。事實依據是
