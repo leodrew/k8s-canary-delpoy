@@ -34,8 +34,9 @@
 #   （pmc-epmmformquerygui）跑的 pod —— 沒有更細。要再收緊得先讓 gateway 改用專屬的
 #   SA，再把這裡改成那個 SA（檢查 [16] 擋 principal 寫成 BFF 自己的身分）。
 #
-# 【加回 VS 的 mesh 之前先改這份】mesh 內的呼叫方不是 gateway principal，
-#   會被這份一律 403；只把 mesh 加回 VS 等於替一群永遠進不來的呼叫者寫路由。
+# 【加回 VS 的 mesh 之前先改這份】mesh 內的呼叫方（除了 ea-pmc 裡同樣用 SA
+#   `default` 跑的 pod，見上）不是 gateway principal，會被這份 403；只把 mesh 加回
+#   VS 等於替一群進不來的呼叫者寫路由。
 #   檢查 [12] 與 [16] 都擋 VS 的 gateways 含 mesh。
 #
 # 【探針】kubelet 不是 mesh 內的 workload、沒有 principal。探針能通過是靠 Istio

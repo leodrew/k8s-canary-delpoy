@@ -2469,10 +2469,13 @@ check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_s
 #     serviceAccountName ＋ metadata.namespace → /ns/<ns>/sa/<sa>，不釘常數；trust domain
 #     不比，只比 ns 與 sa 兩段）。推不出來（沒寫 serviceAccountName）就 FAIL。
 #     寫成 BFF 自己的身分 ＝ 只放行 BFF 自己 → 正式流量全部 403，而且看不出原因。
-#     principal 必須長成 <trust-domain>/ns/<ns>/sa/<sa>：值本身【無法】在這裡驗證
-#     （要看叢集，4.1 第 (5) 項），但至少擋得住寫成 SA 名稱、SPIFFE URI 之類一定比對不到的形狀。
+#     principal 必須長成 <trust-domain>/ns/<ns>/sa/<sa>（擋寫成 SA 名稱、SPIFFE URI 之類一定比對
+#     不到的形狀），而且要跟 CANARY-COMPLETE.md 附錄 B.3 那段 YAML 的 principals 相同：值是使用者
+#     確認過的實際環境（2026-11-29），文件是唯一真實來源，兩邊互相對照、不在這裡釘常數 ——
+#     改回 B.3 舊的 istio-system 預設值會讓正式流量全部 403，卻不會有任何其他檢查發現。
+#     B.3 裡找不到那段 AuthorizationPolicy 就 FAIL。換環境時兩邊一起改（4.1 第 (5) 項）。
 #   vs-no-mesh：VS 的 gateways 含 mesh（或空的＝只綁 mesh）就 FAIL。跟 [12] 的 no-mesh
-#     互相指向：mesh 內的呼叫會被這份 AP 一律 403，加回 mesh 之前要先改 AP。
+#     互相指向：mesh 內的呼叫（跟 gateway 同 SA 的除外）會被這份 AP 403，加回 mesh 之前要先改 AP。
 #   pa-mode：PeerAuthentication 的 mode（含 portLevelMtls）只能是 PERMISSIVE／STRICT。
 #     DISABLE 會讓 principals 永遠比對不到，連 gateway 都被 403；不寫 mode（UNSET）則是
 #     繼承上一層，這份檔案就不再代表任何決定。namespace 也要跟 Deployment 一致。
@@ -2491,6 +2494,7 @@ let failed = false;
 function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
 // B.3；Istio < 1.22 的叢集改 v1beta1 時，這裡一起改
 const SEC_V1 = "security.istio.io/v1";
+const DOC_FILE = "canary-manual/CANARY-COMPLETE.md";   // ap-principals 拿 B.3 的 YAML 對照
 function loadKind(file, kind, apiVersion) {
   if (!fs.existsSync(file)) { console.error(file + " 不存在（B.3 的 " + kind + "）"); process.exit(1); }
   const doc = y.loadAll(fs.readFileSync(file, "utf8")).filter(Boolean).find(d => d.kind === kind);
@@ -2632,6 +2636,23 @@ if (aspect === "ap-principals") {
       }
     }
   }
+  // 跟 CANARY-COMPLETE.md 附錄 B.3 的 YAML 互相對照（文件是唯一真實來源）
+  const doc = fs.readFileSync(DOC_FILE, "utf8").replace(/\r\n/g, "\n");
+  const b3 = doc.indexOf("\n### B.3 ");
+  // B.3 之後的第一個 yaml 區塊，而且不能越過下一個標題（否則 B.3 的 YAML 被刪掉時會對到別節）
+  const sec = b3 < 0 ? "" : doc.slice(b3 + 1).split(/\n#{1,3} /)[0];
+  const m = sec.match(/\n```yaml\n([\s\S]*?)\n```/);
+  const docAp = m && y.loadAll(m[1]).filter(Boolean).find(d => d.kind === "AuthorizationPolicy");
+  const docP = docAp && docAp.spec && Array.isArray(docAp.spec.rules)
+    ? [...new Set(docAp.spec.rules.flatMap(r => (r.from || []).flatMap(f => (f.source && f.source.principals) || [])))]
+    : null;
+  if (!docP || docP.length === 0) {
+    fail(DOC_FILE + ": 附錄 B.3 找不到含 principals 的 AuthorizationPolicy YAML —— 無從對照 " + apFile + "。");
+  } else if (JSON.stringify(docP) !== JSON.stringify([...seen])) {
+    fail(apFile + ": principals " + JSON.stringify([...seen]) + " 跟 " + DOC_FILE + " 附錄 B.3 的 "
+      + JSON.stringify(docP) + " 不同",
+      "  B.3 寫的是已確認的實際 gateway 身分；兩邊不一致時先查 4.1 第 (5) 項，再把兩邊改成同一個值。");
+  }
   process.exit(failed ? 1 : 0);
 }
 
@@ -2644,7 +2665,7 @@ if (aspect === "vs-no-mesh") {
     fail(vsFile + ": spec.gateways 含 mesh。");
   }
   if (failed) {
-    console.error("  " + apFile + " 只允許 ingress gateway 的 principal：mesh 內的呼叫一律 403，");
+    console.error("  " + apFile + " 只允許 ingress gateway 的 principal：mesh 內的呼叫（跟 gateway 同 SA 的除外）會被 403，");
     console.error("  VS 綁 mesh 等於替永遠進不來的呼叫者寫路由。要加回 mesh，先改那份 AuthorizationPolicy（3.4、B.3）。");
   }
   process.exit(failed ? 1 : 0);

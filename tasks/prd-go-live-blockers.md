@@ -165,7 +165,10 @@ manifest 的【修正】。這個 run 把它們落地，每一項都附上 `scri
 
 1. **ingress gateway 的實際 ServiceAccount 與 namespace**（US-108）。B.3 寫的是
    `cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account`，公司環境可能不同。
+   **已答（2026-11-29）：** gateway 在 `ea-pmc`（跟 BFF 同 namespace）、SA `default`、trust domain
+   `cluster.local` → `cluster.local/ns/ea-pmc/sa/default`（06 與 B.3 已改）。
 2. **確認「沒有 mesh 內呼叫」的範圍**（US-104/108）：使用者說公司叢集的 VS 沒有用 `mesh`。
    需要確認也沒有其他 workload 直接打 `pmc-epmmformquerygui-svc` —— 否則 US-108 的 AP 會讓它們 403。
+   **已答（2026-11-29）：** 除了那個 gateway，沒有別的 workload 直接打這個 Service。
 3. kubelet 探針在 AP 之下是否仍通過：依賴 Istio 的 probe rewrite（sidecar 代為探測）。若叢集關掉了 rewrite，
    探針會被 AP 擋 —— 需在 4.1 前置檢查加一條確認。
