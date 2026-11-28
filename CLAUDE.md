@@ -107,7 +107,11 @@ bash scripts/validate.sh      # 或 npm run validate
   `progress.txt`，還會把新 `progress.txt` 清空。換 run 前先自己把舊的 `prd.json`、
   `progress.txt`、`patterns.md` 複製到 `ralph/archive/<日期>-<舊分支名>/`，再把 `.last-branch`
   改成新分支。`patterns.md` 不會被重置 —— 慣例跨 run 帶過去，換 run 時順手刪掉只適用舊 run 的條目。
-- **目前（最近一個）的 run：`ralph/guide-explainers`**，US-097～US-103 全部完成。它在
+- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，進行中）。把 committee-vote 上線審查
+  找到的阻擋項落地到 `canary-manual/track-a/`（VS、DR、PDB、canary.sh、PeerAuthentication／
+  AuthorizationPolicy）；spec 是 `tasks/prd-go-live-blockers.md`，沒有帳本，事實依據是
+  `CANARY-COMPLETE.md`。這是 manifest run：「改 manifest 就要加檢查」整套規則都適用。
+- **上一個 run：`ralph/guide-explainers`**（封存在 `ralph/archive/2026-11-28-guide-explainers/`），US-097～US-103 全部完成。它在
   `k8s-ecosystem-guide.md` 的既有 Part **新增**概念說明（mesh、mTLS、登入 session、Spring Session
   + Redis、CronJob 的三個「幾份」、公司的 ipPolicy），不是 manifest。事實依據是
   `tasks/guide-explainers-ledger.md`（E-001～E-030：「要新寫進 guide 的說法」，每列有官方 URL、

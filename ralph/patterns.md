@@ -146,31 +146,13 @@
   雜湊算的是**解析後**的 `data['application.yml']` 字串（跟叢集端 `kubectl ... | sha256sum`
   一致），不是原始檔位元組 —— 否則改一行註解就會讓全部 pod 滾動重啟。
 
-## 改 guide 的慣例（ralph/guide-verification 累積下來，本 run 沿用）
+## review 與工作流的慣例（前兩個 run 累積；只適用 guide 的條目封存在 `ralph/archive/2026-11-28-guide-explainers/patterns.md`）
 
-- **帳本是唯一依據，措辭含糊時回官方原句。** 帳本「建議改法」寫得含糊時，回到官方頁看原句的限定範圍再寫
-  （US-002 第 1 輪 Spec 就抓到寫反）。為了讓 Standards 滿意而改措辭時，要回頭對照帳本建議改法，
-  否則下一輪 Spec 會說偏離帳本，兩軸拉鋸。
-- **引用的規矩。** 官方原文用英文逐字放進「」，不要把翻譯放進「」當原文。用「」引用 guide 自己的字樣要逐字複製
-  （reviewer 會 grep）；被引用的字樣如果同一次改動刪掉了，改用不加引號的敘述，否則 reviewer 說引用落空。
-- **建議改法塞不進表格格子時**，格子寫一句結論＋「（見表下說明）」，細節放表下清單；不要格子和段落各寫一份
-  （第 1 輪 Standards 會抓重複）。
-- **`### 參考來源` 用裸 URL**（`- 標題：https://...`），[11] 就認得。來源取「已修（✓ 且非正確）各列」的 URL 欄、去重。
-  中文段落裡的裸 URL 後面常接全形標點，寫 URL regex 時字元類別要排除它們。
-- **WebFetch 預設只讀前 100000 字。** kubernetes.io 的 Service 頁、Pod API 頁都超過；Endpoints deprecated、
-  EndpointSlice 建議、containerPort 那句都在 offset 100000 之後。查不到引文前先用 offset 讀後段。
-- **縮寫撞名**：Part 11 的「DR」是災難備援，講 DestinationRule 時寫全名。
-- **guide 裡的「Gateway」有兩種**：Istio 的 `networking.istio.io` Gateway 與 Gateway API 的
-  `gateway.networking.k8s.io` Gateway。Istio 官方頁講 `targetRefs` 時指的是後者，引用時要寫明。
-- **ASCII 圖改字之後要重新對齊**：用 node 量寬度（CJK 算 2）再調空白，不量會歪。
-- **拆「錯／對」並列的 yaml 區塊**時，每段註解跟著留在對的那一塊（`# 錯的寫法` 在上、`# ✅` 在下），
-  只在中間插 ``` ＋空行＋```yaml，內容一字不動。
-- **review 的收斂。** Standards reviewer 不看帳本，會把同一個詞在其他帳本列範圍內的出現也當成本故事的硬性違規；
-  判定前先查帳本的行號欄，屬於別列就記觀察、不改。兩輪上限之後才修的東西，下一個 iteration 以同一個 BASE
-  （或「那次修正之前」的 commit）再 review 一次即可，不要重做故事、也不要每次從故事起點全量重審 ——
-  否則永遠找得到新的邊界情況。第 2 輪只剩「大聲 FAIL」的判斷題時就收，上限之後再改就又是一段沒 review 的程式。
-- **反向測插入內容前，先確認插入點不在既有 fence 裡**（guide 開頭就有大段 ASCII 圖的 fence），否則「該 FAIL 卻 PASS」
-  看起來像檢查壞了，其實是測錯位置。用 `## Part N` 標題的前一行當插入點比較保險。
+- **review 的收斂。** 兩輪上限之後才修的東西，下一個 iteration 以同一個 BASE（或「那次修正之前」的 commit）
+  再 review 一次即可，不要重做故事、也不要每次從故事起點全量重審 —— 否則永遠找得到新的邊界情況。
+  第 2 輪只剩「大聲 FAIL」的判斷題時就收，上限之後再改就又是一段沒 review 的程式。
+- **反向測時，先確認改壞的位置真的會被檢查讀到**（例如不在被註解掉的區塊、不在 fence 裡），
+  否則「該 FAIL 卻 PASS」看起來像檢查壞了，其實是測錯位置。
 
 ### shell／node 的坑（這個 run 踩過的）
 - 傳給 `node -e` 的參數以 `-` 開頭會被 node 當成選項吃掉（`bad option`）；測試字串用 `*` 當清單符號。
