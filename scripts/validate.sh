@@ -1650,9 +1650,11 @@ done
 #   VS 的每一個錯誤都不會讓 kubectl apply 失敗、也不會讓任何探針變紅 ——
 #   它們只在正式流量上才現形，而且症狀都不會指回這份檔案：
 #
-#     1. retryOn 含 5xx（或 gateway-error／retriable-4xx）。Istio 的 retry 不分
-#        HTTP method，失敗的 POST 表單會被重送最多 attempts 次 → 重複送單。
+#     1. retryOn 含 5xx（或 gateway-error／retriable-4xx）。Istio 的 HTTPRetry
+#        沒有依 HTTP method 過濾的欄位，失敗的 POST 表單會被重送最多 attempts 次 → 重複送單。
 #        後端看到的是「使用者送了三次」，沒有人會懷疑到路由設定。
+#        也要求整組等於 3.4 的目標（reset,connect-failure,refused-stream）：只擋黑名單的話，
+#        "503" 之類的值會靜靜通過。
 #     2. pilot 規則沒有路徑條件，或路徑條件跟 cookie 被拆成兩個 match 物件
 #        （OR 而不是 AND）。前者讓握有 cookie 的人在同 host 的任何 app 上都被送進
 #        這支 app 的 canary（跨 app 劫持）；後者更糟，等於把打到這支 app 的
@@ -1700,17 +1702,36 @@ function rule(name) {
 }
 
 if (aspect === "retry") {
+  // 先擋「已知會重送 POST 的值」給出最具體的訊息；再要求整組等於 3.4 的目標集合 ——
+  // 只擋黑名單的話，retriable-status-codes 或直接寫 "503" 之類的值會靜靜通過。
   const FORBIDDEN = ["5xx", "gateway-error", "retriable-4xx"];
+  const WANT = ["reset", "connect-failure", "refused-stream"];
   let failed = false;
   http.forEach((h, i) => {
-    if (!h || !h.retries || h.retries.retryOn === undefined) return;
-    const list = String(h.retries.retryOn).split(",").map(s => s.trim());
+    if (!h || !h.retries) return;   // 沒有 retries 區塊（default 規則）：不在這項的範圍
+    const where = vsFile + ": http[" + i + "] (" + (h.name || "無名") + ")";
+    if (typeof h.retries.retryOn !== "string") {
+      console.error(where + " 有 retries 但沒有 retryOn —— 會退回 Istio 的預設重試條件，");
+      console.error("  不是 3.4 的目標 " + WANT.join(",") + "。");
+      failed = true;
+      return;
+    }
+    const list = h.retries.retryOn.split(",").map(s => s.trim()).filter(Boolean);
     const bad = list.filter(s => FORBIDDEN.includes(s));
     if (bad.length) {
-      console.error(vsFile + ": http[" + i + "] (" + (h.name || "無名") + ") 的 retryOn 含 " + bad.join(", "));
+      console.error(where + " 的 retryOn 含 " + bad.join(", "));
       console.error("  實際: " + h.retries.retryOn);
-      console.error("  Istio 的 retry 不分 HTTP method：這會讓失敗的 POST 被重送 → 重複送單。");
-      console.error("  只留連線層級的 reset,connect-failure,refused-stream。見 CANARY-COMPLETE.md 3.4。");
+      console.error("  Istio 的 HTTPRetry 沒有依 HTTP method 過濾的欄位：這會讓失敗的 POST 被重送 → 重複送單。");
+      console.error("  只留連線層級的 " + WANT.join(",") + "。見 CANARY-COMPLETE.md 3.4。");
+      failed = true;
+      return;
+    }
+    const same = list.length === WANT.length && WANT.every(w => list.includes(w));
+    if (!same) {
+      console.error(where + " 的 retryOn 不等於 3.4 的目標");
+      console.error("  期望: " + WANT.join(",") + "（順序不拘）");
+      console.error("  實際: " + h.retries.retryOn);
+      console.error("  要改重試條件（例如 reset 換成 reset-before-request）先改 CANARY-COMPLETE.md 3.4。");
       failed = true;
     }
   });
@@ -1828,6 +1849,24 @@ if (aspect === "no-mesh") {
   if (gws.length === 0) {
     console.error(vsFile + ": spec.gateways 是空的 —— Istio 會把它當成只綁 mesh，");
     console.error("  gateway 進來的流量就完全不套用這份 VS。");
+    process.exit(1);
+  }
+  // hosts 的內部 FQDN 跟 mesh 是同一個決定的兩半（US-104 一起刪掉的），
+  // 復活路徑通常是「從舊版整段複製 spec 開頭」，所以也要擋。
+  // 不寫死 FQDN：從 route 的 destination.host 推出「內部名字」，再看 hosts 有沒有它。
+  const destHosts = new Set();
+  for (const h of vs.spec.http) for (const r of (h && h.route) || [])
+    if (r && r.destination && r.destination.host) destHosts.add(r.destination.host);
+  if (destHosts.size === 0) {
+    console.error(vsFile + ": 讀不到任何 route 的 destination.host，無從檢查 hosts。");
+    process.exit(1);
+  }
+  const back = (vs.spec.hosts || []).filter(h => destHosts.has(h));
+  if (back.length) {
+    console.error(vsFile + ": spec.hosts 含內部 FQDN " + back.join(", "));
+    console.error("  它跟 gateways 的 mesh 是一起刪掉的（CANARY-COMPLETE.md 3.4）：");
+    console.error("  不綁 mesh 時列它沒有作用，留著只會讓人以為內部呼叫有被分軌。");
+    console.error("  要加回來，先照上面 mesh 的說明改 US-108 的 AuthorizationPolicy。");
     process.exit(1);
   }
   process.exit(0);

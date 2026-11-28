@@ -294,7 +294,6 @@ ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫一律 403，自
 「隨機打到 canary」；VS 只負責 gateway 進來的流量。反過來說，**要加回 `mesh`
 之前必須先改那份 AuthorizationPolicy**，否則 mesh 內呼叫照樣一律 403。
 
-
 **`【修正】` 規則 1 加 `uri: prefix: /gui_epmmFormQuery`。**
 原本規則 1 只比對 cookie，沒有路徑條件。這代表握有 cookie 的人，對
 `myapp.example.com` 上**任何路徑**的請求都會被送進**這支 app** 的 canary subset ——
@@ -310,9 +309,13 @@ SOP 唯一的驗證訊號就開始說謊**。這套機制的定位是「不做�
 那就不要留一個 weight 欄位在那裡引誘人去改它 —— 真要放量時再加回來，
 並同時把 header 改成由 app 依 `APP_TRACK` 自己發。
 
-**`【修正】` `retryOn` 拿掉 `5xx`。** Istio 的 retry **不分 HTTP method**。
+**`【修正】` `retryOn` 拿掉 `5xx`。** Istio 的 HTTPRetry **沒有依 HTTP method 過濾的欄位**。
 `5xx` 會讓一個失敗的 `POST` 表單最多重送 3 次。只留連線層級的重試
-（`reset` / `connect-failure` / `refused-stream`）才是安全的。
+（`reset` / `connect-failure` / `refused-stream`）。
+`connect-failure` 與 `refused-stream` 發生在請求送到 app 之前，重送安全；`reset` 則**不完全**是 ——
+Envoy 的 `reset` 也涵蓋「app 已經收到請求、但沒回應就斷線／逾時」，那種情況 `POST`
+仍可能被重送。要完全排除，得改用 Envoy 的 `reset-before-request`（只重試還沒送到
+upstream 的請求）；目前的目標刻意維持 `reset`，這是已知的殘餘風險。
 
 ### 3.5 `release/10-configmap-stable.yaml` 與 `11-configmap-canary.yaml`
 
