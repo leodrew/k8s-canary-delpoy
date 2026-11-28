@@ -233,7 +233,8 @@ a cookie with the TTL will be generated if the cookie is not present."*
 
 > **殘餘風險（TTL 對齊也擋不住的那一段）：** 親和 cookie 的期限從「產生的那一刻」起算，之後只要
 > 請求裡還帶著它就不會重發，所以不會因為使用者持續操作而延長；servlet 的 session timeout 則是
-> 兩次請求之間的閒置上限。連續操作超過 8 小時的使用者，在親和 cookie 到期的那一刻仍可能被
+> 兩次請求之間的閒置上限（Jakarta Servlet `HttpSession.setMaxInactiveInterval`：*"Specifies the time,
+> in seconds, between client requests before the servlet container will invalidate this session."*）。連續操作超過 8 小時的使用者，在親和 cookie 到期的那一刻仍可能被
 > 換到另一個 pod。根本解是 Spring Session ＋ Redis（不在這次範圍）。
 
 > **`maxEjectionPercent: 50` 對 canary 永遠不會生效**（1 個 pod 的 50% = 0 個）。

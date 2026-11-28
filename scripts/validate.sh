@@ -1890,6 +1890,10 @@ done
 #     1. 名字改回 JSESSIONID（或跟 app 的 server.servlet.session.cookie.name 同名）
 #        → Envoy 與 Spring 寫同一個 cookie，誰蓋誰不可預測，症狀是「偶爾掉登入」。
 #        JSESSIONID 也要擋：ConfigMap 漏掉 cookie.name 時 Spring 就退回它。
+#        另外要求名字等於 epmm-affinity（跟後端 repo 的 istio-stickiness.md 對齊），
+#        否則打錯字或換成別的名字只擋黑名單會靜靜通過。
+#        subset 自己寫了 loadBalancer 卻沒有 httpCookie 也 FAIL（它取代 spec 層級那份）。
+#        session.timeout <= 0（Servlet：永不逾時）也 FAIL —— 任何 ttl 都比它短。
 #     2. ttl 比 session timeout 短 → 親和 cookie 先過期、請求被重新雜湊到沒有這個
 #        in-memory session 的 pod，session 還沒到期使用者就被靜默登出。
 #
@@ -1936,9 +1940,19 @@ if (!top) {
   process.exit(1);
 }
 cookies.push(["spec.trafficPolicy", top]);
-for (const s of dr.spec.subsets || []) {
-  const c = cookieOf(s && s.trafficPolicy);
-  if (c) cookies.push(["subsets[" + s.name + "].trafficPolicy", c]);
+for (const [i, s] of (dr.spec.subsets || []).entries()) {
+  const where = "subsets[" + ((s && s.name) || i) + "].trafficPolicy";
+  const tp = s && s.trafficPolicy;
+  const c = cookieOf(tp);
+  if (c) { cookies.push([where, c]); continue; }
+  // subset 自己寫了 loadBalancer 卻沒有 httpCookie（例如 simple: ROUND_ROBIN）：
+  // subset 的 loadBalancer 取代 spec 層級那一份，這一軌就靜靜失去親和。
+  if (tp && tp.loadBalancer) {
+    console.error(drFile + ": " + where + " 有 loadBalancer 但沒有 consistentHash.httpCookie");
+    console.error("  subset 的 loadBalancer 會取代 spec.trafficPolicy 的那一份 —— 這一軌失去親和，");
+    console.error("  in-memory session 會在 pod 之間掉。要嘛整段拿掉，要嘛照 spec 層級寫 httpCookie。");
+    process.exit(1);
+  }
 }
 
 // 每一份 track-a ConfigMap 的 server.servlet.session
@@ -1959,7 +1973,7 @@ function toSeconds(v, units) {
   if (typeof v !== "string") return null;
   const m = /^(\d+)([a-z]*)$/.exec(v.trim());
   if (!m) return null;
-  if (m[2] === "" ) return units.plain ? Number(m[1]) : null;
+  if (m[2] === "") return units.plain ? Number(m[1]) : null;
   const mul = units.table[m[2]];
   return mul ? Number(m[1]) * mul : null;
 }
@@ -1978,13 +1992,22 @@ if (aspect === "cookie-name") {
     }
   }
   if (failed) process.exit(1);
+  const forbidden = [["JSESSIONID", "Spring 預設的 session cookie 名稱"]]
+    .concat(sessions.map(([f, s]) => [s.cookie.name, f + " 的 server.servlet.session.cookie.name"]));
+  // 除了擋撞名，也要求等於目標名字：epmm-affinity 同時是後端 repo 的
+  // docs/istio-stickiness.md 寫的名字（3.3「兩邊對齊即可」），打錯字或換成
+  // SESSION 之類 app 將來可能用的名字，只擋黑名單會靜靜通過。
+  const WANT = "epmm-affinity";
   for (const [where, c] of cookies) {
-    const forbidden = [["JSESSIONID", "Spring 預設的 session cookie 名稱"]]
-      .concat(sessions.map(([f, s]) => [s.cookie.name, f + " 的 server.servlet.session.cookie.name"]));
     if (typeof c.name !== "string" || c.name === "") {
       console.error(drFile + ": " + where + " 的 httpCookie 沒有 name。");
       failed = true;
       continue;
+    }
+    if (c.name !== WANT) {
+      console.error(drFile + ": " + where + " 的 httpCookie.name = " + c.name + "，應該是 " + WANT);
+      console.error("  這個名字跟後端 repo 的 docs/istio-stickiness.md 對齊；要換名字先改 CANARY-COMPLETE.md 3.3。");
+      failed = true;
     }
     for (const [bad, why] of forbidden) {
       // cookie 名稱比對不分大小寫：寧可多擋，也不要靠大小寫差異「剛好不撞」
@@ -2013,6 +2036,14 @@ if (aspect === "ttl") {
     if (sec === null) {
       console.error(f + ": server.servlet.session.timeout = " + JSON.stringify(s.timeout) + " 解析不了");
       console.error("  這項檢查只認純數字（秒）或 <整數><s|m|h|d>；要用別的寫法先擴充 validate.sh [13] 的 toSeconds。");
+      failed = true;
+      continue;
+    }
+    if (sec <= 0) {
+      // Jakarta Servlet HttpSession.setMaxInactiveInterval：「An interval value of zero
+      // or less indicates that the session should never timeout.」—— 任何 ttl 都比它短。
+      console.error(f + ": server.servlet.session.timeout = " + JSON.stringify(s.timeout) + " → session 永不逾時");
+      console.error("  任何有限的親和 cookie ttl 都比它短：cookie 一過期就可能被換 pod。");
       failed = true;
       continue;
     }
