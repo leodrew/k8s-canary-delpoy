@@ -28,3 +28,18 @@ Started: (not yet run)
   scripts/validate.sh 約 293 行註解仍用舊角色名；10-configmap 檔頭「US-009 完成前不會自動重啟」是舊敘述。
   叢集上的一次性遷移（4.4）沒有叢集可驗證，刪舊物件需要有 delete 權限的人。
 ---
+
+## 2026-12-05 - US-111
+- 兩色各一份 PDB（maxUnavailable: 1、selector = app ＋ version）；CANARY-COMPLETE.md 3.9 與第 4 章指令同步；檢查 [14] 改寫（不再讀 VS）。
+- Files: canary-manual/CANARY-COMPLETE.md、canary-manual/track-a/base/04-poddisruptionbudget.yaml、scripts/validate.sh、CLAUDE.md、ralph/patterns.md
+- 中斷續跑：前一次在 feat commit 之後撞到 5-hour limit；本次沿用 marker 的 base=843fc3d。
+- 反向測（PDB_SCRIPT 跑在副本上，原檔兩個 aspect 皆 exit 0）：刪掉 green PDB → FAIL；green selector 拿掉 version → FAIL（選到 2 個顏色）；
+  拿掉 app → selector FAIL；selector: {} → FAIL；maxUnavailable 0 與 2 → max-unavailable FAIL。
+- Review round 1：Spec 0 findings（引文逐字核對通過）；Standards 1 硬性（patterns.md 仍寫 [14] 讀 VS，已修）＋ 1 判斷題（guide 過時，見下）
+  ＋ 1 smell（兩份 PDB 註解重複，保留）。
+- Review round 2（只重跑 Standards；修正只動 patterns.md）：0 硬性；1 nit（[14] selector aspect 也查名稱，FAIL 名稱略不精確，保留）。
+- COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nits：[14] 只掃 track-a 的 *.yaml，.yml 檔裡多出的 PDB 不會被查到（既有行為，未改）。
+- 看到但不在本故事範圍（未改）：k8s-ecosystem-guide.md 約 4390–4404 行仍描述單一 PDB、minAvailable: 1、version: stable；
+  同段與約 4192 行的「檔案還不存在」更早就過時。本 run 不碰 guide，要另開故事（照帳本流程）。
+- 工作目錄裡的 skills-lock.json 修改與 .claude/skills/security-audit/ 與本故事無關，沒有 commit。注意該修改把其他 skill 的 computedHash 清成空字串、version 改成 2，給人確認。
+---
