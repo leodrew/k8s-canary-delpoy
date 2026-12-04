@@ -11,12 +11,14 @@
 > 目前的 run 是 ralph/blue-green-routing（US-110～US-118）：track-a 改成 VS 驅動的分階段 blue/green。
 > spec 是 tasks/prd-blue-green-routing.md，第 1 節的「不要推翻的結論」要先讀。
 > US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
-> （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。pilot-run 指回正式色是 8.1 的緊急回滾，閘門刻意放行。
+> （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。
+> app 層 pilot 名單已停用（US-112，[12b]）：VS 只剩 primary／default；CANARY-COMPLETE.md 第 5～8 章的舊流程待 US-116 改寫。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
 > - 同一份 manifest 的多項斷言寫成一支 `XXX_SCRIPT` ＋ 第二個參數選 aspect、`for aspect in ...; do check ...`（見 [12] 的 `VS_SCRIPT`）；
 >   規則用 `name` 定位，找不到就 FAIL。期望值能從 ConfigMap 推的（如 `app.context-prefix`）就推，CM 清單傳 `"${TRACK_A_CONFIGMAPS[@]}"`。
+>   （VS 目前沒有 uri.prefix ↔ context-prefix 的對照，隨 pilot 規則移除了；US-113 要加回來。）
 > - 寫 Istio/Envoy 行為的註解，review 會逐句對官方頁：只寫查得到的（例：說「HTTPRetry 沒有依 method 過濾的欄位」，不說「retry 不分 method」）。
 >   `retryOn: reset` 不是「送達前」才重試（Envoy：disconnect/reset/read timeout），已記為 3.4 的殘餘風險。
 > - 斷言除了擋黑名單，也要求「等於目標集合」，否則 `"503"` 之類的值會靜靜通過。
@@ -181,6 +183,5 @@
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
-- US-112：`APP_TRACK` 目前 blue=`stable`、green=`canary`（app pilot 機制的角色名）；兩份 ConfigMap data 裡的註解也寫了。
 - US-113：VS 搬家時 [12]/[16] 的 `TRACK_A_VS` 路徑與 CANARY-COMPLETE.md 4.4 的 `base/03-virtualservice.yaml` 指令要一起改。
 - US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色。

@@ -43,3 +43,19 @@ Started: (not yet run)
   同段與約 4192 行的「檔案還不存在」更早就過時。本 run 不碰 guide，要另開故事（照帳本流程）。
 - 工作目錄裡的 skills-lock.json 修改與 .claude/skills/security-audit/ 與本故事無關，沒有 commit。注意該修改把其他 skill 的 computedHash 清成空字串、version 改成 2，給人確認。
 ---
+## 2026-12-05 - US-112（未標完成，見 notes；BASE=141cfe1）
+- 停用 app 層 pilot 名單：刪 runtime/05-configmap-canary-pilot.yaml 與兩份 Deployment 的 volume／volumeMount；兩色 APP_CANARY_ENABLED="false"、APP_TRACK="stable"；VS 拿掉 pilot-run 規則（剩 primary、default，都指 blue）；ConfigMap 註解改寫、config-hash 同步。
+- CANARY-COMPLETE.md：第 0、2、3.4～3.8、4.1、4.2、4.4、附錄 C.2／C.4、B.3；第 5～8 章掛「不要照著做」警告。
+- validate.sh：[12] pilot-prefix 換成 no-canary-cookie；新增 [12b]（roster、env、app.canary.track 佔位）。
+- Spring repo（只讀，../spring_oauth2_backend/backend/src/main/java/com/example/epmmformquery/canary/）結論：
+  - CanaryTrackDecider：enabled=false 時不發 canary=always；但 APP_TRACK=canary 的 pod 仍會驅逐（302＋清 cookie）握著舊 cookie 的已登入頁面導航。track=stable ＋ false 才完全不作用（CanaryEvictionFilter.shouldNotFilter）。所以兩色都設 stable。
+  - CanaryPilotRoster.reload()：先 Files.exists，名單檔不存在就保持空名單；CanaryProperties 沒有啟動驗證。不會導致啟動失敗。
+  - /canary/leave 端點仍存在（permitAll，只清 cookie 並轉址）。
+- Spring repo 後續清理項（不在本 run）：刪 canary 套件（PilotRoster、TrackDecider、Switch、EvictionFilter、LeaveController、Cookies、Properties）、SecurityConfig 的 filter 與 leave-path permitAll、LoginSuccessHandler／UserInfoService／PingController 對 CanaryProperties 的引用、application.yml 的 app.canary 與 pool size 理由；清完後 k8s 端才能拿掉 app.canary.*、APP_TRACK、APP_CANARY_ENABLED 與相關斷言。
+- 看到但沒改：k8s-ecosystem-guide.md 約 7532 行的目錄樹仍列 runtime/05（spec 禁止碰 guide）；pilot-run-guide.md 整份失效（只在手冊第 0 章註明）；附錄 C.2 與 validate.sh 約 278 行「cookie-path 退回 "/"」的說法與 CanaryCookies 現行行為不符（未設時用 context prefix）；canary.sh 停用訊息仍提 APP_CANARY_ENABLED 排空流程（US-116）；根目錄 CLAUDE.md 的 repo 地圖（US-118）。
+- 反向測（repo 內暫存副本）：volume 加回／名單 ConfigMap 加回／APP_CANARY_ENABLED true 或拿掉／APP_TRACK canary 或兩色不同／APP_CANARY_TRACK env／app.canary.track 寫死 canary／VS 比對 canary=always（原 regex、分組寫法、prefix、exact）→ 全 FAIL；註解掉的 volume、epmm-track cookie regex → PASS。
+- Review 第 1 輪：Standards hard 2（sync-config-hash.sh 殘留 runtime/ 註解→改；guide 目錄樹→不改）＋判斷題數個；Spec 缺漏 1（手冊其他章仍寫名單→擴大第 0 章警告）、錯誤 2（app.canary.track 寫死可繞過 [12b]→加斷言；新註解 cookie-path 退回 "/" 不實→改）。
+- Review 第 2 輪：Spec 0；Standards Nit 2（cookie 閘門／pilot 名單的舊說法）→ 上限後修掉、未再 review。
+- Committee：未投（review 尚未乾淨）。
+- 工作目錄開工前就有的 skills-lock.json 修改與 .claude/skills/security-audit/ 沒有動、沒有 commit。
+---
