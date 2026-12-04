@@ -1831,12 +1831,10 @@ if (aspect === "colors") {
       failed = true;
     }
   }
-  for (const n of ["primary"]) {
-    const h = rule(n);
-    if (!(h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"])) {
-      console.error(vsFile + ": 規則 " + n + " 沒有 response header x-app-track —— 看不出請求落在哪一色。");
-      failed = true;
-    }
+  const p = rule("primary");
+  if (!(p.headers && p.headers.response && p.headers.response.set && p.headers.response.set["x-app-track"])) {
+    console.error(vsFile + ": 規則 primary 沒有 response header x-app-track —— 看不出請求落在哪一色。");
+    failed = true;
   }
   process.exit(failed ? 1 : 0);
 }
@@ -2783,6 +2781,8 @@ done
 #     3. 任一色的 APP_TRACK 是 canary → 即使 enabled=false，那一色仍會把握著舊
 #        canary=always cookie 的人 302 轉址（後端 CanaryTrackDecider 的 off＋canary 列）。
 #        兩色也要相同：它不再用來分軌。
+#     4. APP_TRACK 只透過 ConfigMap 的佔位生效：把 app.canary.track 寫死（例如
+#        canary），env 的值就沒人讀了；另一個 env APP_CANARY_TRACK 則會直接蓋過它。
 echo "== [12b] app 層 pilot 名單已停用 =="
 
 PILOT_OFF_SCRIPT='
@@ -2815,6 +2815,9 @@ if (aspect === "roster") {
       if (en.length !== 1 || en[0].value !== "false") {
         fail(f + ": container " + c.name + " 的 APP_CANARY_ENABLED 要明寫一次 \"false\"，實際: " + JSON.stringify(en), WHY);
       }
+      if (get("APP_CANARY_TRACK").length) {
+        fail(f + ": container " + c.name + " 設了 APP_CANARY_TRACK —— 它直接蓋掉 app.canary.track，繞過 APP_TRACK。", WHY);
+      }
       const tr = get("APP_TRACK");
       const v = tr.length === 1 ? tr[0].value : undefined;
       if (typeof v !== "string" || v === "" || v.toLowerCase() === "canary") {
@@ -2835,6 +2838,8 @@ process.exit(failed ? 1 : 0);
 
 check "pilot disabled roster" node -e "$PILOT_OFF_SCRIPT" roster "${TRACK_A_ALL_YAML[@]}"
 check "pilot disabled env" node -e "$PILOT_OFF_SCRIPT" env "${TRACK_A_DEPLOYMENTS[@]}"
+# 寫死 canary 的話 Deployment 的 APP_TRACK 沒人讀，名單停用的那一色照樣驅逐轉址。
+assert_cm_key "app.canary.track" '${APP_TRACK:stable}'
 
 # --- 總結 --------------------------------------------------------------------
 echo

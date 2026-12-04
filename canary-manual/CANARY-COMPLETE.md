@@ -28,7 +28,8 @@
 gateway 流量。
 
 > **⚠ 第 5～8 章仍是舊的 pilot 流程（stable ＝ 正式色、canary ＝ 另一色），尚未改寫，不要照著做。**
-> 同樣失效的還有 `pilot-run-guide.md`。
+> 第 1 章第 ② 層、第 9、10 章與附錄 A 裡提到 pilot 名單、cookie 分流、驅逐的段落同樣是舊機制的描述；
+> `pilot-run-guide.md` 也已失效。
 
 ```
    所有使用者 ──────▶ VirtualService ──────▶ blue（正式色）

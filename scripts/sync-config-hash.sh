@@ -43,9 +43,6 @@
 #     config-hash annotation，而且它的 ConfigMap 還沒依附錄 C 補齊（見
 #     validate.sh 檢查 [6] 的排除說明）。等 track-b 補齊、也改用固定名稱的
 #     ConfigMap 之後，把 RELEASE_DIRS 加上它那一層目錄即可。
-#   - 不碰 track-a/runtime/05-configmap-canary-pilot.yaml（pilot 名單）。
-#     改名單【不應該】重啟任何 pod，所以它刻意不參與 config-hash；那也是為什麼
-#     它的 volume 是 optional: true。這支腳本只看 release/ 目錄，天然不會碰到它。
 #
 # 工具限制：
 #   這台機器沒有 python、也不保證 Git Bash 下有 sha256sum，所以雜湊用

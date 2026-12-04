@@ -52,7 +52,7 @@ spec:
         # 而且不會報錯。改完 ConfigMap 要跑一次同步腳本，並跟設定放同一個 commit。
         # 兩色的值目前會【相同】（兩份 ConfigMap 的 data 逐字相同，見 validate.sh
         # 檢查 [8c]）；依 3.5.1 分歧的那一天它們才會不同，那是預期的。
-        config-hash: "a8f7d058"
+        config-hash: "55b0fbdc"
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
       serviceAccountName: pmc-epmmformquerygui

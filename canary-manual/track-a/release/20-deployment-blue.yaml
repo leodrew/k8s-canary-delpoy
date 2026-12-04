@@ -67,7 +67,7 @@ spec:
         # 同理 kubectl rollout undo 會把這個 annotation 還原成舊值，但 ConfigMap 的
         # 內容已經是新的 → pod 用舊 hash 重啟卻掛到新設定，同樣沒有任何錯誤訊息。
         # 所以回滾一律走 git revert（第 8.4 節），undo 是禁止動作（第 8 章）。
-        config-hash: "a8f7d058"
+        config-hash: "55b0fbdc"
         # 確保 sidecar 先就緒再啟動 app，避免啟動瞬間的連線失敗
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
