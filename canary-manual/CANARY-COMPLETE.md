@@ -833,7 +833,15 @@ git show $OLD:canary-manual/track-a/base/03-virtualservice.yaml | kubectl apply 
 git show $OLD:canary-manual/track-a/base/02-destinationrule.yaml | kubectl apply -f -
 ```
 
-確定回滾了，再 `git revert` 讓 repo 跟叢集一致。
+確定回滾了，再 `git revert` 讓 repo 跟叢集一致。revert 加 apply **不會刪掉**已經建立的新物件
+（新 Deployment 的 pod 仍被 Service 的 `app` selector 選中，只是 DR／VS 不再指向它們），
+要由有 delete 權限的人清掉：
+
+```bash
+kubectl -n $NS delete deploy pmc-epmmformquerygui-blue pmc-epmmformquerygui-green
+kubectl -n $NS delete cm pmc-epmmformquery-config-blue pmc-epmmformquery-config-green
+kubectl -n $NS delete pdb pmc-epmmformquerygui-blue-pdb
+```
 
 ```bash
 # 6. 確認一切正常之後，刪掉改名前的物件。這一步需要有 delete 權限的人（CD 只能 apply），刪了不能復原

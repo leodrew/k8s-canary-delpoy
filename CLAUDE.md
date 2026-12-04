@@ -24,7 +24,7 @@ bash scripts/validate.sh      # 或 npm run validate
 ## Repo 地圖（要讀好幾個檔才拼得出來的部分）
 
 - **`canary-manual/track-a/` 與 `track-b/` 是同一件事的兩種實作，互斥。** track-a 是
-  兩份 Deployment（stable / canary）＋ Istio cookie 路由，只需要現有的 Istio；track-b
+  兩份 Deployment（blue / green）＋ Istio cookie 路由，只需要現有的 Istio；track-b
   是 Argo Rollouts 的一份 Rollout。互斥的真正原因**不是**兩個 controller 搶 pod ——
   Argo 官方："The Rollout won't try to manage existing Deployment Pods."，官方遷移流程
   反而是讓 Rollout 與 Deployment 並存。真正會壞的是：兩軌共用 `app` label，pod 會被對方的
@@ -32,7 +32,7 @@ bash scripts/validate.sh      # 或 npm run validate
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
 - **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、VirtualService、stable 的 PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment；每次
+  DestinationRule、VirtualService、PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment；每次
   發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
   ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。
