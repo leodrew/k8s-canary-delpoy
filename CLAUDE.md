@@ -49,7 +49,7 @@ bash scripts/validate.sh      # 或 npm run validate
     —— 掛「已被取代」橫幅，含已知會造成 503 outage 的步驟（`replicas: 0`、`rollout undo`）。
   - `bffautocanarydesign.md` —— 設計提案，不是操作手冊；`k8s-ecosystem-guide.md` ——
     onboarding ＋ 速查；`tasks/prd-*.md` —— 原始需求。
-- **track-a/base 的上線阻擋項已落地**（`ralph/go-live-blockers`，US-104～US-108）。這些是現況，
+- **track-a 的上線阻擋項已落地**（VS 已在 US-113 搬到 `release/`）（`ralph/go-live-blockers`，US-104～US-108）。這些是現況，
   每項都有 validate.sh 檢查；改到相關欄位時要回頭看的東西：
   - 3.4 的 VS【修正】（retryOn 不含 5xx、pilot match 同時要 cookie 與 `uri.prefix`、primary 只指正式色、
     default 帶 timeout、不綁 mesh；檢查 [12]）。

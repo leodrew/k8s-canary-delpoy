@@ -1655,7 +1655,7 @@ for part in ${VERIFIED_PARTS[@]+"${VERIFIED_PARTS[@]}"}; do
 done
 
 # =============================================================================
-# 檢查 12：track-a VirtualService 的四項【修正】（US-104，CANARY-COMPLETE.md 3.4）
+# 檢查 12：track-a VirtualService 的位置與四項【修正】（US-104、US-113，CANARY-COMPLETE.md 第 2 章、3.4）
 # =============================================================================
 # 為什麼要有這一項：
 #   VS 的每一個錯誤都不會讓 kubectl apply 失敗、也不會讓任何探針變紅 ——
@@ -1679,7 +1679,12 @@ done
 #        SA default 的 ea-pmc pod 除外，見 06 檔頭）。只把 mesh 加回來、不改 AP，
 #        mesh 路由服務的大多是會被 403 的呼叫者。
 #     （另外：catch-all 的 default 規則要有 timeout，且等於 primary 的 timeout ——
-#      Istio 的 HTTP 請求 timeout 預設關閉，漏掉就是那一條規則永不逾時。）
+#      Istio 的 HTTP 請求 timeout 預設關閉，漏掉就是那一條規則永不逾時。
+#      primary 要有 retries 區塊：整塊刪掉會退回 Istio 的預設重試設定。）
+#     5. uri.prefix 跟 ConfigMap 的 app.context-prefix 漂移（aspect uri-prefix，US-113）。
+#        default 以外的規則都要帶它；對不上時正式流量只剩 default 接得到（沒有 retry、
+#        沒有 x-app-track）。
+#     6. 位置與份數（virtualservice layer，US-113）：見下方 VS_LAYER_SCRIPT 的說明。
 #
 # 規則用 name 找（primary / default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
@@ -1710,12 +1715,13 @@ function rule(name) {
 
 if (aspect === "uri-prefix") {
   // 期望值推自 ConfigMap 的 app.context-prefix（這個 aspect 的其餘參數是 ConfigMap 檔）。
-  if (depFiles.length === 0) {
+  const cmFiles = depFiles;
+  if (cmFiles.length === 0) {
     console.error("沒有收到任何 ConfigMap，uri.prefix 無從對照。");
     process.exit(1);
   }
   const wants = [];
-  for (const f of depFiles) {
+  for (const f of cmFiles) {
     const cm = y.load(fs.readFileSync(f, "utf8"));
     const app = y.load((cm && cm.data && cm.data["application.yml"]) || "") || {};
     const p = app.app && app.app["context-prefix"];
@@ -1958,13 +1964,18 @@ check "virtualservice uri-prefix" \
   node -e "$VS_SCRIPT" "$TRACK_A_VS" uri-prefix "${TRACK_A_CONFIGMAPS[@]}"
 
 # 分層（US-113，CANARY-COMPLETE.md 第 2 章）：
+#   整個 track-a 只能有一份 VS、就在 TRACK_A_VS：[12] 的其他斷言只讀那個檔案的第一份，
+#   另一個檔案（release/31-*.yaml、黏在 Deployment 檔尾）或同檔第二份的 VS 一樣會被
+#   apply，蓋掉受檢查的規則而閘門全綠。
 #   base/ 裡的 VS 會讓 apply -f base/ 與 apply -f release/ 搶同一個 app-routing —— 誰後跑
 #   誰贏，一次 base/ 發布就能無聲地把路由蓋回舊規則。VS 也要跟 ConfigMap／Deployment
 #   同一個目錄且檔名排在它們後面：apply -f <dir>/ 依檔名順序送出，先有 workload 才導流量。
 VS_LAYER_SCRIPT='
 const fs = require("fs"), path = require("path"), y = require("js-yaml");
-const [baseDir, vsFile, ...workloads] = process.argv.slice(1);
+const [trackDir, vsFile, ...workloads] = process.argv.slice(1);
+const baseDir = trackDir + "/base";
 let failed = false;
+function list(root) {
 const files = [];
 (function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1972,14 +1983,27 @@ const files = [];
     if (e.isDirectory()) walk(p);
     else if (/\.(ya?ml|json)$/i.test(e.name)) files.push(p);
   }
-})(baseDir);
+})(root);
+return files;
+}
+const files = list(baseDir);
 if (files.length === 0) {
   console.error(baseDir + ": 讀不到任何 manifest，無從檢查。");
   process.exit(1);
 }
-const isVs = d => !!d && (d.kind === "VirtualService" || (Array.isArray(d.items) && d.items.some(isVs)));
+// kind: List 要展開，否則包一層就看不到
+const countVs = d => !d ? 0 : d.kind === "VirtualService" ? 1
+  : Array.isArray(d.items) ? d.items.reduce((n, i) => n + countVs(i), 0) : 0;
+const vsIn = f => y.loadAll(fs.readFileSync(f, "utf8")).reduce((n, d) => n + countVs(d), 0);
+const found = [];
+for (const f of list(trackDir)) for (let n = vsIn(f); n > 0; n--) found.push(f);
+if (found.length !== 1 || path.resolve(found[0]) !== path.resolve(vsFile)) {
+  console.error(trackDir + ": 整個 track 要剛好一份 VirtualService、而且在 " + vsFile + "，實際: " + JSON.stringify(found));
+  console.error("  多出來的那份一樣會被 apply，而 [12] 的其他斷言讀不到它。");
+  failed = true;
+}
 for (const f of files) {
-  if (y.loadAll(fs.readFileSync(f, "utf8")).some(isVs)) {
+  if (vsIn(f) > 0) {
     console.error(f + ": base/ 底下不得有 kind: VirtualService。");
     console.error("  VS 每次發布都會改，屬於 release/（跟 Deployment 同一個 commit、git revert 一次回滾）；");
     console.error("  base/ 留一份的話，apply -f base/ 會把路由蓋回那份舊規則（CANARY-COMPLETE.md 第 2 章）。");
@@ -1999,7 +2023,7 @@ for (const w of workloads) {
 process.exit(failed ? 1 : 0);
 '
 check "virtualservice layer" \
-  node -e "$VS_LAYER_SCRIPT" canary-manual/track-a/base "$TRACK_A_VS" "${TRACK_A_CONFIGMAPS[@]}" "${TRACK_A_DEPLOYMENTS[@]}"
+  node -e "$VS_LAYER_SCRIPT" canary-manual/track-a "$TRACK_A_VS" "${TRACK_A_CONFIGMAPS[@]}" "${TRACK_A_DEPLOYMENTS[@]}"
 
 # =============================================================================
 # [13] DestinationRule 的親和 cookie：名字不撞 app、TTL 不短於 session（US-105）
