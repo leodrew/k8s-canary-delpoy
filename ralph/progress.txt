@@ -6,3 +6,25 @@ Started: (not yet run)
 > 只在重試某個故事時 grep 該故事的條目。值得傳下去的 learning 要寫進 patterns.md，不是這裡。
 
 ---
+## 2026-12-05 - US-110
+- 實作：track-a 全面改名 blue/green（ConfigMap、Deployment、DR subsets、VS subset 與 x-app-track、PDB 改名 -blue-pdb）；
+  兩色對稱（replicas 2、revisionHistoryLimit 5、topologySpreadConstraints）；CANARY-COMPLETE.md 第 0/2/3 章與 4.4 一次性遷移；
+  validate.sh 顏色改成從 manifest 推，新增 [13b]（replicas 相等且 >= 2、DR subset == version label）。
+  APP_TRACK 值維持 stable/canary（app pilot 機制的角色名，US-112 處理）。
+- 開工前先把使用者留下的 run 設定檔提交成 `chore: set up ralph/blue-green-routing run`（BASE=b166da0）。
+  skills-lock.json 的改動與 .claude/skills/security-audit/ 與本故事無關，沒有提交。
+- 反向測（暫存副本）：green replicas 1 → FAIL；DR 多一個 subset canary → FAIL；PDB 拿掉 version → FAIL；
+  VS 正式色改 green 而 PDB 仍選 blue → FAIL；CM labels.track canary → FAIL；pilot-run 指到 canary → FAIL；
+  pilot-run 指回 blue（header 一起改）→ PASS；header 沒改 → FAIL。
+- Review 第 1 輪：Standards 4 項（CLAUDE.md 舊名、pilot-run-guide 的 x-app-track、手冊 replicas 矛盾、guide/track-b 舊檔名）；
+  Spec 2 項（replicas 矛盾、[13b] 位置）＋ 4.4 回滾沒有指令與前置條件。除 guide/track-b 外都修了。
+  第 2 輪：只剩 3 個 Nit（CLAUDE.md 兩行、4.4 回滾後的清理），已修（address review round 2）。
+- Committee 第 1 次：COMMITTEE: FAIL (2/3 approve, 2 vetoes) —— (1) [12] colors 放過不存在的 subset；
+  (2) 我加的「pilot-run 必須指另一色」擋掉手冊 8.1 的緊急回滾。修法：subset 必須是 Deployment 的顏色；允許指回正式色。
+  第 2 次：COMMITTEE: PASS (3/3 approve, 0 vetoes)。
+- 範圍外、記下來給之後：k8s-ecosystem-guide.md（約 75/203/273/2682/7527-7607 行）與
+  track-b/release/10-configmap-1.2.3.yaml:54,66 仍指向改名前的檔名（spec 禁止本 run 碰）；
+  canary.sh 仍假設 -stable/-canary（CLAUDE.md「status 唯讀照舊」因此不再準，US-116 補橫幅、US-118 更新）；
+  scripts/validate.sh 約 293 行註解仍用舊角色名；10-configmap 檔頭「US-009 完成前不會自動重啟」是舊敘述。
+  叢集上的一次性遷移（4.4）沒有叢集可驗證，刪舊物件需要有 delete 權限的人。
+---
