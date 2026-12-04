@@ -83,10 +83,9 @@ data:
             # 【漏掉會靜默出錯】預設是 1 —— 一條執行緒要輪流跑兩件事：
             # 60 秒一次的 Keycloak token refresh（app.token-refresh.schedule-rate-ms），
             # 以及 30 秒一次的 canary 名單 reload（app.canary.roster-reload-ms）。
-            # 名單 reload 會排在 token refresh 後面，於是「改了 pilot 名單多久生效」
-            # 變得不可預測 —— 而改名單正是維運最常做的事（見 7.1）。
-            # 這個問題不會報錯，只會慢，所以它只會被當成「感覺怪怪的」。
-            # 見 CANARY-COMPLETE.md 附錄 C.2。
+            # pilot 名單機制已停用（CANARY-COMPLETE.md 3.8），但 jar 裡的 reload
+            # 排程照跑（只是永遠找不到名單檔），仍然跟 token refresh 共用這個 pool。
+            # 這個問題不會報錯，只會慢。見 CANARY-COMPLETE.md 附錄 C.2。
             size: 2
       security:
         oauth2:
@@ -134,10 +133,6 @@ data:
                 # 因此比對的是「值」本身、而不只是 key 存在，而且 track-a 與 track-b
                 # 兩份都比對。
                 #
-                # canary 分流不受這一行影響：CanaryUsernames 直接讀
-                # OidcUser.getPreferredUsername() 這個 claim，不經過
-                # Authentication.getName()，所以 log 裡 canary EVICT_TO_STABLE 的
-                # user= 仍然是帳號名而不是 UUID（見 runtime/05-configmap-canary-pilot.yaml）。
                 # 見 CANARY-COMPLETE.md 3.5 與附錄 C.2。
                 user-name-attribute: sub
 
@@ -227,19 +222,24 @@ data:
         index-path: /gui_epmmFormQuery/web/index.html
         classpath-base: gui_epmmFormQuery/web
 
-      # 自動分流。這些值跟 jar 內建的預設完全一樣，列在這裡只是為了讓維運
-      # 一眼看得到「這個版本有這個功能、開關在哪」。
+      # app 層的 pilot 名單自動分流【已停用】（CANARY-COMPLETE.md 3.8）：進新版的
+      # 入口只在 VirtualService，app 這邊再發一套路由 cookie 就是兩個來源。
+      # 這一塊仍然要整塊留著：jar 照樣綁定這些 key（附錄 C），而且
+      # SPRING_CONFIG_LOCATION 是 replace 語意，刪掉只會讓它們退回 Java 預設值
+      # （例如 cookie-path 退回 "/"）。
       #
       # 兩個開關都由 Deployment 的 env 決定，不要在這裡寫死：
-      #   APP_CANARY_ENABLED — 只有 21-deployment-green.yaml 設 true
-      #   APP_TRACK          — blue 設 stable、green 設 canary。這是 app 的 pilot 機制
-      #                        自己的角色名稱，不是顏色，不要改成 blue / green
+      #   APP_CANARY_ENABLED — 兩色都是 "false"
+      #   APP_TRACK          — 兩色都是 "stable"。這是 app 自己的角色名稱，不是顏色；
+      #                        任一色設成 "canary" 的話，那一色在 enabled=false 時
+      #                        仍會對握著舊 canary=always cookie 的人做驅逐轉址
       canary:
         enabled: ${APP_CANARY_ENABLED:false}
         track: ${APP_TRACK:stable}
         cookie-max-age: 8h
         cookie-path: /gui_epmmFormQuery
-        # 對應 Deployment 的 canary-pilot volumeMount（掛目錄，不是 subPath）
+        # Deployment 不再掛名單 volume，這個路徑上沒有檔案 —— app 把「檔案不存在」
+        # 當成空名單，照常啟動。
         roster-file: /app/canary/pilot-users.txt
         roster-reload-ms: 30000
         entry-path: /gui_epmmFormQuery/web/

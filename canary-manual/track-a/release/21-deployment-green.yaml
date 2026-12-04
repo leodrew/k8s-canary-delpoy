@@ -2,7 +2,7 @@
 # Track A — GREEN Deployment
 #
 # 規格跟 20-deployment-blue.yaml 對稱；差別只有顏色（name、version label、掛的
-# ConfigMap）以及 pilot 機制的兩個 env（APP_TRACK、APP_CANARY_ENABLED）。
+# ConfigMap）。
 # 【顏色不代表新舊】哪一色是正式版只由 VirtualService 決定（目前是 blue，所以
 #   新版部署在這裡），每發布一輪角色對調（CANARY-COMPLETE.md 第 2 章、3.7）。
 #
@@ -52,7 +52,7 @@ spec:
         # 而且不會報錯。改完 ConfigMap 要跑一次同步腳本，並跟設定放同一個 commit。
         # 兩色的值目前會【相同】（兩份 ConfigMap 的 data 逐字相同，見 validate.sh
         # 檢查 [8c]）；依 3.5.1 分歧的那一天它們才會不同，那是預期的。
-        config-hash: "e7c86f6e"
+        config-hash: "a8f7d058"
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
       serviceAccountName: pmc-epmmformquerygui
@@ -111,16 +111,20 @@ spec:
             # scripts/validate.sh 檢查 [2]/[3] 釘住。
             - name: SPRING_CONFIG_LOCATION
               value: "file:/app/config/application.yml"
-            # 跟 blue 的差別是 app 的 pilot 機制角色，不是顏色（見 20-deployment-blue.yaml）。
-            - name: APP_TRACK
-              value: "canary"
-            # 自動分流的主開關。只有這一份設 true；blue 維持預設 false。
+            # 【app 層 pilot 名單機制已停用】（CANARY-COMPLETE.md 3.8）進新版的唯一
+            # 入口是 VirtualService，兩色的這兩個值相同。
             #
-            # 收工時把這行改成 "false"（連同 image 改回正式色的版本），
-            # 使用者會在下一次頁面導航被乾淨地送回正式色。
-            # 【不要】改用 replicas: 0 收工 —— 見 CANARY-COMPLETE.md 8.2。
+            # APP_TRACK 是 app（canary 套件）的角色名稱，不是顏色；分辨 log 來自
+            # 哪一色請看 pod 的 version label。必須不是 "canary"：那個角色即使
+            # APP_CANARY_ENABLED=false，仍會把握著舊 canary=always cookie 的人
+            # 302 轉址並清 cookie。
+            - name: APP_TRACK
+              value: "stable"
+            # 明寫 "false" 而不是靠 jar 預設：env 的優先序高於 ConfigMap，之後有人
+            # 在設定檔寫死 app.canary.enabled: true 也蓋不過這一行。打開它的話
+            # app 會重新依名單發路由 cookie，進新版就有兩個來源。
             - name: APP_CANARY_ENABLED
-              value: "true"
+              value: "false"
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -186,11 +190,6 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-            # Canary pilot 名單。green 也要掛 —— 它要靠名單把「已經被移除、
-            # 但 cookie 還沒過期」的人趕回正式色（CanaryEvictionFilter）。
-            - name: canary-pilot
-              mountPath: /app/canary          # 【關鍵】掛目錄，不是 subPath
-              readOnly: true                  #   subPath 掛的檔案永遠不會更新
 
       volumes:
         - name: config
@@ -207,7 +206,3 @@ spec:
             name: pmc-epmmformquery-config-green
         - name: tmp
           emptyDir: {}
-        - name: canary-pilot
-          configMap:
-            name: pmc-epmmformquery-canary-pilot   # runtime/05-configmap-canary-pilot.yaml
-            optional: true                  # 【關鍵】ConfigMap 不存在也不能卡住 pod 啟動

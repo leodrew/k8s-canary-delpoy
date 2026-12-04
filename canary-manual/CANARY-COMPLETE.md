@@ -21,23 +21,19 @@
 ## 0. 這套機制在做什麼
 
 > **物件用顏色命名：`blue` / `green`（第 2 章）。顏色不代表新舊，正式色由 VirtualService 決定。**
-> 目前的正式色是 `blue`。本章到第 8 章的流程說明裡，**stable ＝ 正式色（目前 `blue`）**、
-> **canary ＝ 部署新版的另一色（目前 `green`）**；`canary=always` cookie、`APP_TRACK`、
-> `APP_CANARY_ENABLED`、`app.canary.*` 是 app 的 pilot 機制自己的名稱，不是物件名稱。
+> 目前的正式色是 `blue`。
 
-正式流量的權重**永遠**是 stable 100 / canary 0。只有帶 `canary=always` cookie 的 pilot 使用者
-會被 Istio 送進 canary。cookie 由 stable pod 在**登入成功那一刻**依名單自動發放。
+**app 層的 pilot 名單機制已停用（3.8）。** 進新版的入口只在 VirtualService（3.4）；app 不再依名單
+發 `canary=always` cookie，VS 也不比對它。目前 VS 只有指向正式色的規則，新版那一色接不到
+gateway 流量。
+
+> **⚠ 第 5～8 章仍是舊的 pilot 流程（stable ＝ 正式色、canary ＝ 另一色），尚未改寫，不要照著做。**
+> 同樣失效的還有 `pilot-run-guide.md`。
 
 ```
-   正式使用者 ───────────────────────▶ stable（舊版，weight 100）
-                                          ▲
-   pilot 使用者                           │  簽核通過後
-   （BFF 依名單自動發 cookie）             │  才把 canary 的 image 升為 stable
-        └────────────────────────────▶ canary（新版，weight 0）
+   所有使用者 ──────▶ VirtualService ──────▶ blue（正式色）
+                                             green（部署新版的那一色，目前沒有入口）
 ```
-
-**這代表 pilot 期間對正式使用者的路由風險是零** —— 但**程式風險不是零**，
-發 cookie 的那段程式跑在 stable 的每一次登入上。這個取捨要講清楚，見第 10 章。
 
 ### 適用範圍
 
@@ -75,14 +71,15 @@ track-a/
 │   ├── 04-poddisruptionbudget.yaml
 │   ├── 05-peerauthentication.yaml     mTLS 模式（附錄 B.3）
 │   └── 06-authorizationpolicy.yaml    只允許 ingress gateway（附錄 B.3）
-├── release/       變更頻率：每次發布              → 發布 pipeline
-│   ├── 10-configmap-blue.yaml
-│   ├── 11-configmap-green.yaml
-│   ├── 20-deployment-blue.yaml
-│   └── 21-deployment-green.yaml
-└── runtime/       變更頻率：pilot 期間一天數次    → 獨立，不經過發布流程
-    └── 05-configmap-canary-pilot.yaml
+└── release/       變更頻率：每次發布              → 發布 pipeline
+    ├── 10-configmap-blue.yaml
+    ├── 11-configmap-green.yaml
+    ├── 20-deployment-blue.yaml
+    └── 21-deployment-green.yaml
 ```
+
+原本還有一層 `runtime/`（pilot 名單 ConfigMap，不經過發布流程）。pilot 名單機制停用後整個
+目錄移除（3.8）。
 
 `kubectl apply -f <dir>/` 依**檔名順序**套用，所以 ConfigMap（`10-`/`11-`）一定先於
 workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`。
@@ -98,7 +95,6 @@ workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`
 |---|---|---|
 | Deployment | `pmc-epmmformquerygui-blue` / `-green` | ✗ |
 | ConfigMap（應用設定） | `pmc-epmmformquery-config-blue` / `-green` | ✗ |
-| ConfigMap（pilot 名單） | `pmc-epmmformquery-canary-pilot` | ✗ |
 | DestinationRule subset／pod template `version` label | `blue` / `green` | ✗ |
 | Service / DestinationRule / VirtualService / ServiceAccount | 單一物件，兩色共用 | ✗ |
 | **container image** | `your-registry/pmc-epmmformquerygui:1.3.0` | **✓ 唯一一處** |
@@ -114,7 +110,7 @@ workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`
 
 1. **CSP / 外部 API URL 這類設定改不動。** 新版的前端要多一個 `connect-src` origin，
    或要指向不同的 `DOWNSTREAM_API_URL`，你必須改到正式色也在讀的那份 → 連正式色一起滾動。
-2. **發布期間兩色必然要不同設定**（至少 `APP_CANARY_ENABLED`），共用一份就得靠 env 覆蓋，
+2. **要讓兩色設定不同時**，共用一份就得靠 env 覆蓋，
    而 env 覆蓋在 `SPRING_CONFIG_LOCATION` 的 replace 語意下容易看不出全貌。
 3. **版本化命名 + cleanup 會互咬。** 舊做法把 ConfigMap 命名成 `...-config-1.2.3` 並保留舊版供回滾，
    但 `scripts/canary.sh cleanup` 預設只留 3 個。回滾超過 3 版 → ConfigMap 不存在 →
@@ -268,28 +264,7 @@ spec:
   gateways:
     - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
   http:
-    # ===== 規則 1：pilot run —— 必須排第一（first-match-wins）=====
-    - name: pilot-run
-      match:
-        - headers:
-            cookie:
-              regex: "^(.*;\\s*)?canary=always(\\s*;.*)?$"
-          uri: { prefix: /gui_epmmFormQuery }   # 【修正】原本沒有 uri match
-      route:
-        - destination:
-            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: green
-            port: { number: 8080 }
-      headers:
-        response:
-          set: { x-app-track: "green" }
-      timeout: 15s
-      retries:
-        attempts: 3
-        perTryTimeout: 4s
-        retryOn: "reset,connect-failure,refused-stream"   # 【修正】拿掉 5xx
-
-    # ===== 規則 2：正式流量 =====
+    # ===== 規則 1：正式流量 =====
     - name: primary
       match:
         - uri: { prefix: /gui_epmmFormQuery/ }
@@ -301,14 +276,14 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "blue" }
+          set: { x-app-track: "blue" }      # 值要等於這條 route 的 subset
       timeout: 15s
       retries:
         attempts: 3
         perTryTimeout: 4s
-        retryOn: "reset,connect-failure,refused-stream"
+        retryOn: "reset,connect-failure,refused-stream"   # 【修正】拿掉 5xx
 
-    # ===== 規則 3：catch-all，一定放最後 =====
+    # ===== 規則 2：catch-all，一定放最後 =====
     - name: default
       route:
         - destination:
@@ -332,20 +307,14 @@ ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫會被 403，自
 放行（見 B.3 的說明）。反過來說，**要加回 `mesh` 之前必須先改那份
 AuthorizationPolicy**，否則 mesh 內呼叫照樣被 403。
 
-**`【修正】` 規則 1 加 `uri: prefix: /gui_epmmFormQuery`。**
-原本規則 1 只比對 cookie，沒有路徑條件。這代表握有 cookie 的人，對
-`myapp.example.com` 上**任何路徑**的請求都會被送進**這支 app** 的 canary subset ——
-包含同 host 的 FormEdit / FormRender。cookie 的 `Path` 已經縮到 `/gui_epmmFormQuery`
-（所以實務上瀏覽器不會把它送到別的路徑），但路由規則本身沒有對應的護欄，
-一旦有人把 cookie path 改回 `/`，就會變成跨 app 劫持。加一行成本為零。
+**沒有比對 `canary=always` 的規則。** 原本排在最前面的 `pilot-run` 規則隨 pilot 名單機制一起
+拿掉（3.8）；加回來會多出第二個進新版的入口（validate.sh 檢查 [12]）。
 
-**`【修正】` 規則 2 拿掉 `weight: 0` 的第二個 destination。**
+**`【修正】` `primary` 拿掉 `weight: 0` 的第二個 destination。**
 規則層級的 `headers.response.set` 是整條 **route** 的，不是 destination 層級。原本那條 route
 同時含正式色(100) 與新版色(0)，兩個 destination 回來的東西都會被貼上
-同一個 `x-app-track`。今天 weight 是 0 所以看不出來，但**任何人一放量，
-SOP 唯一的驗證訊號就開始說謊**。這套機制的定位是「不做百分比分流」，
-那就不要留一個 weight 欄位在那裡引誘人去改它 —— 真要放量時再加回來，
-並同時把 header 改成由 app 依 `APP_TRACK` 自己發。
+同一個 `x-app-track`。weight 是 0 時看不出來，但**任何人一放量，
+驗證訊號就開始說謊**。真要分流時，header 要改寫在各個 destination 自己身上。
 
 **`【修正】` `retryOn` 拿掉 `5xx`。** Istio 的 HTTPRetry **沒有依 HTTP method 過濾的欄位**。
 `5xx` 會讓一個失敗的 `POST` 表單最多重送 3 次。只留連線層級的重試
@@ -398,8 +367,8 @@ data:
       task:
         scheduling:
           pool:
-            size: 2                      # 【修正】預設 1 會讓名單 reload 排在
-                                         # Keycloak token refresh 後面，生效時間變不可預測
+            size: 2                      # 【修正】預設 1：Keycloak token refresh 跟 jar 的
+                                         # 名單 reload 排程（停用後照跑）擠在一條執行緒
       security:
         oauth2:
           client:
@@ -463,7 +432,7 @@ data:
         index-path: /gui_epmmFormQuery/web/index.html
         classpath-base: gui_epmmFormQuery/web
 
-      canary:
+      canary:                            # pilot 名單機制已停用（3.8）；key 仍要留（附錄 C）
         enabled: ${APP_CANARY_ENABLED:false}
         track: ${APP_TRACK:stable}
         cookie-max-age: 8h
@@ -513,8 +482,8 @@ data:
 **除了這幾行，其他每一個字都必須相同。** 下一輪發布時角色對調，新版色的 `data:` 是從正式色
 整段複製過來再改的 —— 差異越少，複製時越不容易出事。
 
-> `APP_CANARY_ENABLED` / `APP_TRACK` **不要寫死在 ConfigMap 裡**，維持用 Deployment 的 env 注入。
-> 關閉 canary 時只要改一個 env，不必動設定檔。
+> `APP_CANARY_ENABLED` / `APP_TRACK` **不要寫死在 ConfigMap 裡**，維持用 Deployment 的 env 注入
+> （兩色的值相同，見 3.8）。
 
 ### 3.6 `release/20-deployment-blue.yaml`
 
@@ -544,7 +513,9 @@ spec:
             - name: SPRING_CONFIG_LOCATION
               value: "file:/app/config/application.yml"
             - name: APP_TRACK
-              value: "stable"        # app 的 pilot 機制角色，不是顏色
+              value: "stable"        # app 的角色名稱，不是顏色；兩色相同（3.8）
+            - name: APP_CANARY_ENABLED
+              value: "false"         # pilot 名單機制已停用（3.8）
             - name: POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
 
@@ -571,19 +542,12 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp                 # readOnlyRootFilesystem: true 需要
-            - name: canary-pilot
-              mountPath: /app/canary          # 【關鍵】掛目錄，不是 subPath
-              readOnly: true                  #   subPath 掛的檔案永遠不會跟著 ConfigMap 更新
       volumes:
         - name: config
           configMap:
             name: pmc-epmmformquery-config-blue      # 【修正】固定名稱，不帶版本號
         - name: tmp
           emptyDir: {}
-        - name: canary-pilot
-          configMap:
-            name: pmc-epmmformquery-canary-pilot
-            optional: true                  # 【關鍵】ConfigMap 不在也不能卡住 pod 啟動
 ```
 
 > **⚠ 探針目前是假的，YAML 改不掉。**
@@ -620,8 +584,8 @@ spec:
 | `metadata.name` | `pmc-epmmformquerygui-green` |
 | `labels` / `selector` / template labels（含 `topologySpreadConstraints`）的 `version` | `green` |
 | `volumes[config].configMap.name` | `pmc-epmmformquery-config-green` |
-| `env` 多一個 | `APP_CANARY_ENABLED: "true"`（pilot 機制） |
-| `env` 的 `APP_TRACK` | `"canary"`（pilot 機制的角色名稱） |
+
+`env` 兩色相同。
 
 **`replicas` 兩色相等且 ≥ 2**（validate.sh 檢查 [13b]）。任何一色都可能是正式色，所以不是
 正式色的時候也**不縮容**：它是下一次切換的目標，或上一版的 rollback 目標。
@@ -630,26 +594,28 @@ in-flight 的 OAuth2 `state`、`HttpSession`、authorized-client token 全部在
 2 個 pod 靠的是 3.3 的 `consistentHash`（兩個 subset 都套用）把同一個使用者固定在同一個 pod。
 pod 數量變動（`maxSurge: 1` 的滾動更新、node drain）時仍可能有人被換 pod 而要重新登入。
 
-### 3.8 `runtime/05-configmap-canary-pilot.yaml`
+### 3.8 pilot 名單（`runtime/05-configmap-canary-pilot.yaml`）—— 已停用
 
-不變。三個「不要」都是刻意的：
+原本由 app 依一份 pilot 名單 ConfigMap 發 `canary=always` cookie、VS 比對它把人送進新版。
+這套機制已停用：**進新版的入口只在 VirtualService**（`?track=` 規則），兩個來源並存時，
+「誰會進新版」要同時看名單、app 的開關、VS 三處，而且名單那條路不受發布階段控制。
 
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: pmc-epmmformquery-canary-pilot   # 不帶版本號：帶了改名單就要重啟正式色
-  namespace: ea-pmc
-  labels:
-    app: pmc-epmmformquerygui
-# 不要加 immutable: true —— 改名單就是要能改
-# 不要在 Deployment 加對應的 config-hash annotation —— 改名單不該重啟任何 pod
-data:
-  pilot-users.txt: |
-    # 一行一個 Keycloak 的 preferred_username（使用者登入時打的帳號名，不是 OIDC sub）
-    # 開頭是 # 的是註解，空行忽略，大小寫不敏感
-    # 空檔案 = 沒有任何人會被自動送進 canary
-```
+| 項目 | 現在 |
+|---|---|
+| `runtime/` 與名單 ConfigMap | 刪除；兩份 Deployment 不再有 `canary-pilot` volume／volumeMount |
+| `APP_CANARY_ENABLED` | 兩色明寫 `"false"`（env 優先於 ConfigMap 的 `app.canary.enabled`） |
+| `APP_TRACK` | 兩色都是 `"stable"` |
+| ConfigMap 的 `app.canary.*` | 保留（jar 仍綁定這些 key，replace 語意下不能省，附錄 C） |
+| VS | 沒有比對 `canary=always` 的規則 |
+
+**`APP_TRACK` 不能是 `canary`。** 後端 `CanaryTrackDecider` 在 `enabled=false` 時並非完全不作用：
+`APP_TRACK=canary` 的 pod 仍會把帶著舊 `canary=always` cookie 的已登入頁面導航 302 轉址並清 cookie。
+`stable` ＋ `false` 才是不發 cookie、不轉址。名單檔不存在時 app 照常啟動
+（`CanaryPilotRoster.reload()` 先檢查 `Files.exists`，不存在就維持空名單）。
+
+validate.sh 的檢查 [12]、[12b] 擋名單 ConfigMap／volume 復活、開關打開、VS 比對舊 cookie。
+`kubectl apply` 不會刪除叢集裡已經存在的名單 ConfigMap（4.4 第 6 步清掉）。後端的 `canary`
+套件還在 jar 裡，清理是另一個 repo 的後續工作。
 
 ### 3.9 【新增】`base/04-poddisruptionbudget.yaml`
 
@@ -724,7 +690,6 @@ kubectl -n $NS get svc pmc-epmmformquerygui-svc -o jsonpath='{.spec.ports[0]}'; 
 # (4) 全部 dry-run（server 端會驗 CRD schema，client 端不會）
 kubectl apply --dry-run=server -f track-a/base/
 kubectl apply --dry-run=server -f track-a/release/
-kubectl apply --dry-run=server -f track-a/runtime/
 
 # (5) ingress gateway 的實際 ServiceAccount 與 namespace（附錄 B.3）
 #     track-a/base/06-authorizationpolicy.yaml 只允許 gateway 的 principal：
@@ -759,7 +724,6 @@ kubectl -n istio-system get cm istio-sidecar-injector -o jsonpath='{.data.values
 
 ```bash
 kubectl apply -f track-a/base/       # 身分與網路（單獨 stage，需要額外簽核）
-kubectl apply -f track-a/runtime/    # pilot 名單（先建立，Deployment 才掛得到）
 kubectl apply -f track-a/release/    # ConfigMap(10/11) 一定先於 Deployment(20/21)
 ```
 
@@ -800,9 +764,9 @@ istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-blue \
   [make-before-break](https://istio.io/latest/docs/ops/best-practices/traffic-management/#avoid-503-errors-while-reconfiguring-service-routes)
   順序是：先加 subset、再改 VS、最後才拿掉舊 subset。
 
-前置：**pilot 名單是空的，而且清空已超過 8 小時**（`canary=always` cookie 的 Max-Age）——
-否則手上還有 cookie 的人在第 3 步之後會被送進 `green`，回滾時則會被送進舊的 canary subset，
-那裡若是 0 個 pod 就是 `503 UH`（8.2）。`blue` 的 image **等於現行 stable 的 image**
+前置（針對**改名前那套還在跑的 pilot 機制**）：**舊的 pilot 名單是空的，而且清空已超過 8 小時**
+（`canary=always` cookie 的 Max-Age）—— 否則回滾時手上還有 cookie 的人會被舊 VS 送進舊的
+canary subset，那裡若是 0 個 pod 就是 `503 UH`（8.2）。`blue` 的 image **等於現行 stable 的 image**
 （`green` 也先用同一版）。**已知代價：** session 在 pod 記憶體，使用者從舊 pod 換到 `blue` 時要重新登入一次，
 挑離峰時段做。
 
@@ -825,7 +789,7 @@ kubectl apply -f /tmp/dr-migration.yaml
 istioctl -n $NS proxy-config endpoint deploy/<ingress gateway 的 Deployment> \
   --cluster "outbound|8080|blue|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
 
-# 3. VS 指到 blue（pilot 規則指到 green），並建立兩色的 PDB
+# 3. VS 指到 blue，並建立兩色的 PDB
 kubectl apply -f track-a/base/03-virtualservice.yaml
 kubectl apply -f track-a/base/04-poddisruptionbudget.yaml
 
@@ -865,6 +829,7 @@ kubectl -n $NS delete pdb pmc-epmmformquerygui-blue-pdb pmc-epmmformquerygui-gre
 kubectl -n $NS delete deploy pmc-epmmformquerygui-stable pmc-epmmformquerygui-canary
 kubectl -n $NS delete cm pmc-epmmformquery-config-stable pmc-epmmformquery-config-canary
 kubectl -n $NS delete pdb pmc-epmmformquerygui-stable-pdb
+kubectl -n $NS delete cm pmc-epmmformquery-canary-pilot   # 停用的 pilot 名單（3.8）
 ```
 
 舊 PDB 留著不刪的話，舊 Deployment 刪掉後它選不到任何 pod，只是一個會誤導人的空物件。
@@ -872,6 +837,8 @@ kubectl -n $NS delete pdb pmc-epmmformquerygui-stable-pdb
 ---
 
 ## 5. 每次發布
+
+> **⚠ 本章到第 8 章仍是已停用的 pilot 名單流程（3.8），尚未改寫，不要照著做。**
 
 > 以下步驟以 **`blue` ＝ 正式色、`green` ＝ 部署新版的那一色** 撰寫（文中的 stable／canary 指這兩個角色）。
 
@@ -1591,7 +1558,7 @@ spec:
 | `server.servlet.session.cookie.name` | `JSESSIONID` | 失去 `__Host-` 前綴的保護，而且跟 Envoy 的親和 cookie 撞名（見 3.3） |
 | `server.servlet.session.timeout` | **30 分鐘** | 使用者 30 分鐘沒動作就被登出（預期是 8 小時）。也會破壞「Keycloak SSO Session Idle ≥ servlet timeout」這條規則 |
 | `app.security.csp-policy` | 空字串 | **連 Report-Only 的 CSP header 都不會送** |
-| `spring.task.scheduling.pool.size` | **1** | 名單 reload 會排在 60 秒一次的 Keycloak token refresh 後面 → 「改名單多久生效」變得不可預測 |
+| `spring.task.scheduling.pool.size` | **1** | Keycloak token refresh 跟 jar 的名單 reload 排程（停用後照跑）擠在一條執行緒 |
 | `management.endpoints.web.base-path` | `/actuator` | 探針路徑會 404（探針目前打的是帶前綴的路徑） |
 
 ### C.3 漏掉不會出事，但要一起寫（值跟 Java 預設相同）
@@ -1612,9 +1579,8 @@ spec:
 
 | key | 放哪 | 為什麼 |
 |---|---|---|
-| `APP_CANARY_ENABLED` / `APP_TRACK` | Deployment 的 `env` | 關閉 canary 只要改 env，不必動設定檔 |
+| `APP_CANARY_ENABLED` / `APP_TRACK` | Deployment 的 `env` | 兩色固定 `"false"` / `"stable"`（3.8） |
 | `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_CLIENT_SECRET` | Secret（`envFrom.secretRef`） | ConfigMap 只寫 `${...}` 佔位 |
-| pilot 名單 | `runtime/05-configmap-canary-pilot.yaml` | 改名單不該觸發任何 pod 重啟 |
 | `app.cors.*`、`app.test-endpoints.*`、`app.sso.*` | **哪裡都不要放** | 沒有任何程式讀它們 |
 
 ### C.5 驗證清單完整性

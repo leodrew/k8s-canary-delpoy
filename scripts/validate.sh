@@ -271,9 +271,8 @@ assert_cm_key "server.servlet.session.cookie.name" "__Host-JSESSIONID"
 #   「Keycloak SSO Session Idle >= servlet session timeout」這條規則。
 assert_cm_key "server.servlet.session.timeout" "8h"
 
-# 排程執行緒數：漏掉會退回 1，於是 30 秒一次的 pilot 名單 reload 排在 60 秒一次的
-#   Keycloak token refresh 後面 —— 「改名單多久生效」變成不可預測，而改名單是維運
-#   最常做的事。
+# 排程執行緒數：漏掉會退回 1，於是 jar 裡的兩個排程（60 秒一次的 Keycloak token
+#   refresh、30 秒一次的名單 reload —— 名單停用後它照跑）擠在同一條執行緒。
 assert_cm_key "spring.task.scheduling.pool.size" "2"
 
 # canary cookie path：漏掉會退回 Java 預設的 "/"，cookie 變成 host-wide，而且之後
@@ -1667,10 +1666,10 @@ done
 #        後端看到的是「使用者送了三次」，沒有人會懷疑到路由設定。
 #        也要求整組等於 3.4 的目標（reset,connect-failure,refused-stream）：只擋黑名單的話，
 #        "503" 之類的值會靜靜通過。
-#     2. pilot 規則沒有路徑條件，或路徑條件跟 cookie 被拆成兩個 match 物件
-#        （OR 而不是 AND）。前者讓握有 cookie 的人在同 host 的任何 app 上都被送進
-#        這支 app 的新版色（跨 app 劫持）；後者更糟，等於把打到這支 app 的
-#        正式流量整包送進新版色。
+#     2. 比對 canary=always cookie 的規則復活（aspect no-canary-cookie，US-112）。
+#        app 層的 pilot 名單機制已停用（CANARY-COMPLETE.md 3.8），進新版的入口是
+#        VS 的 ?track=。舊瀏覽器裡還可能留著那顆 cookie（Max-Age 8h，書籤小工具
+#        也能手動設），規則一加回來就多出第二個、不受發布階段控制的入口。
 #     3. 顏色指錯（aspect colors）。正式色＝default 規則的 subset：primary 要只有
 #        正式色一個 destination、每個 destination 的 subset 都要是某份 Deployment 的
 #        顏色（否則 503）、x-app-track 的值要等於該規則的 subset —— 錯了的話驗收的
@@ -1682,21 +1681,15 @@ done
 #     （另外：catch-all 的 default 規則要有 timeout，且等於 primary 的 timeout ——
 #      Istio 的 HTTP 請求 timeout 預設關閉，漏掉就是那一條規則永不逾時。）
 #
-# 為什麼 pilot 的 uri.prefix 不寫死 /gui_epmmFormQuery：
-#   它跟 ConfigMap 的 app.context-prefix 是一組綁定的值 —— app 換了前綴，
-#   pilot 規則就再也比對不到任何請求，pilot 使用者靜靜地全部掉回正式色。
-#   所以從 TRACK_A_CONFIGMAPS 每一份讀出 context-prefix 來比；讀不到就 FAIL，
-#   不 skip（跳過等於改個 key 名字就能讓這項檢查消失）。
-#
-# 規則用 name 找（pilot-run / primary / default），找不到就 FAIL：
+# 規則用 name 找（primary / default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
-echo "== [12] VirtualService：retry 不含 5xx、pilot 限路徑、primary 只有正式色、不綁 mesh =="
+echo "== [12] VirtualService：retry 不含 5xx、不比對 canary=always、primary 只有正式色、不綁 mesh =="
 
 TRACK_A_VS="canary-manual/track-a/base/03-virtualservice.yaml"
 
 VS_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
-const [vsFile, aspect, ...cmFiles] = process.argv.slice(1);
+const [vsFile, aspect, ...depFiles] = process.argv.slice(1);
 
 const vs = y.loadAll(fs.readFileSync(vsFile, "utf8")).filter(Boolean)
   .find(d => d.kind === "VirtualService");
@@ -1752,61 +1745,36 @@ if (aspect === "retry") {
   process.exit(failed ? 1 : 0);
 }
 
-if (aspect === "pilot-prefix") {
-  // 期望值：每一份 track-a ConfigMap 的 app.context-prefix（必須讀得到、而且彼此一致）
-  const prefixes = new Map();
-  for (const f of cmFiles) {
-    const cm = y.load(fs.readFileSync(f, "utf8"));
-    const raw = cm && cm.data && cm.data["application.yml"];
-    const app = typeof raw === "string" ? y.load(raw) : null;
-    const p = app && app.app && app.app["context-prefix"];
-    if (typeof p !== "string" || p === "") {
-      console.error(f + ": 讀不到 app.context-prefix，pilot 規則的 uri.prefix 無從對照。");
-      console.error("  （檢查 [3] 也會抓到這一項，先修那邊。）");
-      process.exit(1);
-    }
-    prefixes.set(f, p);
-  }
-  if (prefixes.size === 0) {
-    console.error("沒有收到任何 ConfigMap（TRACK_A_CONFIGMAPS 是空的？），pilot 的 uri.prefix 無從對照。");
-    process.exit(1);
-  }
-  const want = [...prefixes.values()][0];
-  if ([...prefixes.values()].some(p => p !== want)) {
-    console.error("track-a 的 ConfigMap 之間 app.context-prefix 不一致：");
-    for (const [f, p] of prefixes) console.error("  " + f + ": " + p);
-    process.exit(1);
-  }
-
-  const pilot = rule("pilot-run");
-  const matches = Array.isArray(pilot.match) ? pilot.match : [];
-  if (matches.length === 0) {
-    console.error(vsFile + ": pilot-run 沒有任何 match —— 那等於所有請求都進新版那一色。");
-    process.exit(1);
-  }
+if (aspect === "no-canary-cookie") {
+  // 不靠規則名稱：改名、或把條件塞進別條規則一樣要擋。regex 除了找字串，也真的拿
+  // 舊 cookie 去跑一次（Istio 的 regex 是全字串比對），擋「canary=(always)」這類寫法。
+  const SAMPLES = ["canary=always", "a=1; canary=always; b=2"];
+  const OTHER = "a=1; b=2";
   let failed = false;
-  matches.forEach((m, i) => {
-    const where = vsFile + ": pilot-run.match[" + i + "]";
-    const cookie = m && m.headers && m.headers.cookie;
-    const prefix = m && m.uri && m.uri.prefix;
-    if (!cookie) {
-      console.error(where + " 沒有 cookie 條件。");
-      console.error("  match 陣列的每一項之間是 OR：只要有一項沒有 cookie，打到那個路徑的");
-      console.error("  正式流量就全部進新版那一色。cookie 與 uri 必須寫在同一個 match 物件裡（AND）。");
-      failed = true;
-    }
-    if (prefix === undefined) {
-      console.error(where + " 沒有 uri.prefix 條件。");
-      console.error("  握有 canary=always cookie 的人，在同 host 的【任何路徑】上都會被送進這支 app");
-      console.error("  的新版那一色（跨 app 劫持）。見 CANARY-COMPLETE.md 3.4。");
-      failed = true;
-    } else if (prefix !== want) {
-      console.error(where + " 的 uri.prefix 跟 ConfigMap 的 app.context-prefix 對不上");
-      console.error("  期望: " + want + "（推自 " + [...prefixes.keys()].join("、") + "）");
-      console.error("  實際: " + prefix);
-      console.error("  對不上時 pilot 規則比對不到任何請求，pilot 使用者靜靜地全部掉回正式色。");
-      failed = true;
-    }
+  http.forEach((h, i) => {
+    ((h && h.match) || []).forEach((m, j) => {
+      let bad = JSON.stringify(m).includes("canary=always");
+      for (const [k, v] of Object.entries((m && m.headers) || {})) {
+        if (k.toLowerCase() !== "cookie" || !v) continue;
+        if (typeof v.exact === "string" && v.exact.includes("canary=")) bad = true;
+        if (typeof v.prefix === "string" && v.prefix.includes("canary=")) bad = true;
+        if (typeof v.regex === "string") {
+          let re;
+          try { re = new RegExp("^(?:" + v.regex + ")$"); } catch (e) {
+            console.error(vsFile + ": http[" + i + "].match[" + j + "] 的 cookie regex 無法解析，判斷不了它比不比對 canary=always: " + v.regex);
+            failed = true;
+            continue;
+          }
+          // 連不含 canary 的 cookie 都比對到的 regex 不是在認這顆 cookie
+          if (SAMPLES.some(s => re.test(s)) && !re.test(OTHER)) bad = true;
+        }
+      }
+      if (bad) {
+        console.error(vsFile + ": 規則 " + (h.name || "http[" + i + "]") + " 的 match[" + j + "] 比對 canary=always cookie。");
+        console.error("  進新版的入口是 VS 的 ?track=，app 層的 pilot 名單機制已停用（CANARY-COMPLETE.md 3.8）。");
+        failed = true;
+      }
+    });
   });
   process.exit(failed ? 1 : 0);
 }
@@ -1832,7 +1800,7 @@ if (aspect === "colors") {
   // 合法的顏色＝Deployment 的 pod template version label（這個 aspect 的其餘參數是 Deployment 檔）。
   // [13b] 再保證 DR 的 subset 集合等於它，所以這裡過了就代表 VS 指到的 subset 存在。
   const colors = [];
-  for (const f of cmFiles) {
+  for (const f of depFiles) {
     for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
       const l = d.kind === "Deployment" && d.spec && d.spec.template && d.spec.template.metadata
         && d.spec.template.metadata.labels;
@@ -1853,12 +1821,6 @@ if (aspect === "colors") {
       }
     }
   }
-  // pilot-run 平常指另一色；8.1 的緊急回滾會把它指回正式色，所以這裡不要求兩者不同。
-  const pilot = subsetsOf("pilot-run");
-  if (pilot.length !== 1) {
-    console.error(vsFile + ": pilot-run 規則要剛好一個 destination，實際: " + JSON.stringify(pilot));
-    failed = true;
-  }
   // x-app-track 是驗收唯一看得到的證據，值要等於那條規則真正送去的 subset
   for (const h of http) {
     const v = h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"];
@@ -1869,7 +1831,7 @@ if (aspect === "colors") {
       failed = true;
     }
   }
-  for (const n of ["pilot-run", "primary"]) {
+  for (const n of ["primary"]) {
     const h = rule(n);
     if (!(h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"])) {
       console.error(vsFile + ": 規則 " + n + " 沒有 response header x-app-track —— 看不出請求落在哪一色。");
@@ -1943,9 +1905,9 @@ console.error("VS_SCRIPT: 不認得的 aspect " + aspect);
 process.exit(2);
 '
 
-for aspect in retry pilot-prefix default-timeout no-mesh; do
+for aspect in retry no-canary-cookie default-timeout no-mesh; do
   check "virtualservice $aspect" \
-    node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
+    node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect"
 done
 check "virtualservice colors" \
   node -e "$VS_SCRIPT" "$TRACK_A_VS" colors "${TRACK_A_DEPLOYMENTS[@]}"
@@ -2809,6 +2771,70 @@ for aspect in replicas colors; do
   check "blue-green symmetry $aspect" \
     node -e "$COLOR_SYMMETRY_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
 done
+
+# =============================================================================
+# [12b] app 層 pilot 名單機制已停用（US-112，CANARY-COMPLETE.md 3.8）
+#
+# 這個檢查在防什麼：
+#   進新版的入口只能有一個（VS 的 ?track=）。名單機制復活不會有任何錯誤訊息：
+#     1. pilot 名單 ConfigMap 或掛它的 volume 長回來（roster）。
+#     2. APP_CANARY_ENABLED 打開 → app 依名單發 canary=always 並轉址（env）。
+#        要求兩份 Deployment 明寫 "false"：env 優先於 ConfigMap 的 app.canary.enabled。
+#     3. 任一色的 APP_TRACK 是 canary → 即使 enabled=false，那一色仍會把握著舊
+#        canary=always cookie 的人 302 轉址（後端 CanaryTrackDecider 的 off＋canary 列）。
+#        兩色也要相同：它不再用來分軌。
+echo "== [12b] app 層 pilot 名單已停用 =="
+
+PILOT_OFF_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [aspect, ...files] = process.argv.slice(1);
+const WHY = "  進新版的入口是 VS 的 ?track=，名單機制已停用（CANARY-COMPLETE.md 3.8）。";
+const ROSTER = "pmc-epmmformquery-canary-pilot";
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+if (files.length === 0) fail("沒有收到任何檔案，無從檢查。");
+const load = f => y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean);
+
+if (aspect === "roster") {
+  // 找「值剛好等於名單名稱」的欄位：metadata.name、volume／projected／envFrom 的引用都算。
+  // 解析後比對，所以註解、以及 ConfigMap 內嵌設定字串裡提到它不算。
+  const walk = (o, path, f) => {
+    if (o === ROSTER) fail(f + ": " + path + " = " + ROSTER, WHY);
+    else if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) walk(v, path + "." + k, f);
+  };
+  for (const f of files) load(f).forEach(d => walk(d, d.kind || "?", f));
+} else if (aspect === "env") {
+  const tracks = [];
+  for (const f of files) {
+    const dep = load(f).find(d => d.kind === "Deployment");
+    const cs = dep && dep.spec && dep.spec.template && dep.spec.template.spec && dep.spec.template.spec.containers;
+    if (!cs || !cs.length) { fail(f + ": 找不到 Deployment 的 containers。"); continue; }
+    for (const c of cs) {
+      const get = n => (c.env || []).filter(e => e.name === n);
+      const en = get("APP_CANARY_ENABLED");
+      if (en.length !== 1 || en[0].value !== "false") {
+        fail(f + ": container " + c.name + " 的 APP_CANARY_ENABLED 要明寫一次 \"false\"，實際: " + JSON.stringify(en), WHY);
+      }
+      const tr = get("APP_TRACK");
+      const v = tr.length === 1 ? tr[0].value : undefined;
+      if (typeof v !== "string" || v === "" || v.toLowerCase() === "canary") {
+        fail(f + ": container " + c.name + " 的 APP_TRACK 要明寫一次、且不能是 canary，實際: " + JSON.stringify(tr),
+          "  canary 角色在 APP_CANARY_ENABLED=false 時仍會驅逐握著舊 canary=always cookie 的人。", WHY);
+      } else tracks.push([f, v]);
+    }
+  }
+  if (new Set(tracks.map(t => t[1])).size > 1) {
+    fail("兩份 Deployment 的 APP_TRACK 要相同（不再用來分軌），實際: " + tracks.map(t => t.join(" = ")).join("、"), WHY);
+  }
+} else {
+  console.error("PILOT_OFF_SCRIPT: 不認得的 aspect " + aspect);
+  process.exit(2);
+}
+process.exit(failed ? 1 : 0);
+'
+
+check "pilot disabled roster" node -e "$PILOT_OFF_SCRIPT" roster "${TRACK_A_ALL_YAML[@]}"
+check "pilot disabled env" node -e "$PILOT_OFF_SCRIPT" env "${TRACK_A_DEPLOYMENTS[@]}"
 
 # --- 總結 --------------------------------------------------------------------
 echo

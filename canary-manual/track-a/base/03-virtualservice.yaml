@@ -2,14 +2,17 @@
 # Track A — VirtualService（整套機制的核心）
 #
 # 設計重點：
-#   1. 帶 canary=always cookie、且路徑在這支 app 底下的請求 → 100% 進 green
-#   2. 其他所有請求                                         → 100% 進 blue（目前的正式色）
-#   3. 正式流量的 route 只有 blue 一個 destination，green 根本不在裡面
-#      → pilot run 期間沒有任何正式流量進 green
+#   所有經 gateway 進來的請求 → 100% 進 blue（目前的正式色）；route 只有 blue 一個
+#   destination，green 根本不在裡面。
 #   顏色不代表新舊：哪一色是正式版就是看這份檔案（CANARY-COMPLETE.md 第 2 章）。
 #
-# 【順序決定一切】match 是 first-match-wins，cookie 規則一定要放在最前面。
-#                 放在後面的話永遠不會被執行到（見 guide Part 6.6 踩雷 2）。
+#   原本排在最前面的 pilot-run 規則（比對 canary=always cookie → green）已經拿掉：
+#   app 層的 pilot 名單機制停用了（CANARY-COMPLETE.md 3.8），不再有人發那顆 cookie。
+#   進新版的入口只能是這份檔案裡的 ?track= 規則（目前還沒有任何一條），不要把
+#   canary=always 的比對加回來 —— validate.sh 的檢查 [12] 會擋。
+#
+# 【順序決定一切】match 是 first-match-wins，沒有 match 的 catch-all 一定放最後
+#                 （見 guide Part 6.6 踩雷 2）。
 #
 # 【gateways 不含 mesh、hosts 不列內部 FQDN】（US-104，CANARY-COMPLETE.md 3.4）
 #   這支 VS 只納管「經過 ingress gateway 進來的」流量。使用者 2026-11-28 確認：
@@ -37,39 +40,29 @@ spec:
 
   http:
     # =========================================================================
-    # 規則 1：PILOT RUN —— 帶 cookie 的人走 green
+    # 規則 1：正式流量 —— 全部走 blue（目前的正式色）
     # =========================================================================
-    - name: pilot-run
+    - name: primary
       match:
-        # cookie 與 uri 寫在【同一個】match 物件裡 = AND。
-        # 拆成兩個 "- " 項目就變成 OR：任何帶 cookie 的請求（不論路徑）、
-        # 加上任何打到這支 app 的請求（不論有沒有 cookie）全部進 green ——
-        # 那等於把正式流量整包送進 green。
-        - headers:
-            cookie:
-              # 精準比對 canary=always 這個 cookie。
-              # 用完整的分隔符比對，避免誤中 xcanary=always 之類的名稱。
-              regex: "^(.*;\\s*)?canary=always(\\s*;.*)?$"
-          # 【修正】原本只比對 cookie、沒有路徑條件：握有 cookie 的人對
-          # myapp.example.com 上【任何路徑】的請求都會被送進【這支 app】的 green
-          # —— 包含同 host 的 FormEdit / FormRender。cookie 的 Path 已經縮到
-          # /gui_epmmFormQuery，所以今天瀏覽器不會把它送到別的路徑；但一旦有人把
-          # cookie path 改回 /，就變成跨 app 劫持。這一行是路由層自己的護欄。
-          # 值必須等於 ConfigMap 的 app.context-prefix（檢查 [12] 拿兩邊互相對照）。
-          uri: { prefix: /gui_epmmFormQuery }
+        - uri: { prefix: /gui_epmmFormQuery/ }
+        - uri: { exact: /gui_epmmFormQuery }
       route:
+        # 【修正】只有正式色一個 destination。原本還掛著一個 weight: 0 的
+        # 第二個 destination，問題在 headers.response.set 是【route 層級】的：
+        # 兩個 destination 回來的東西都會被貼上同一個 x-app-track。weight 是 0
+        # 看不出來，但任何人一放量，驗證訊號就開始說謊。真要分流時，header 要
+        # 改寫在各個 destination 自己身上。
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: green
+            subset: blue
             port:
               number: 8080
       headers:
         response:
           set:
-            # pilot 使用者可以在瀏覽器 F12 的 Network 分頁看到這個 header，
-            # 用來確認「我現在真的在新版那一色上」。值要等於這條 route 的 subset，
-            # 寫錯的話驗收的關鍵證據會說謊。
-            x-app-track: "green"
+            # 在瀏覽器 F12 的 Network 分頁用它確認請求落在哪一色。值要等於上面的
+            # subset，寫錯的話驗收的關鍵證據會說謊。
+            x-app-track: "blue"
       timeout: 15s
       retries:
         attempts: 3
@@ -85,36 +78,7 @@ spec:
         retryOn: "reset,connect-failure,refused-stream"
 
     # =========================================================================
-    # 規則 2：正式流量 —— 全部走 blue（目前的正式色）
-    # =========================================================================
-    - name: primary
-      match:
-        - uri: { prefix: /gui_epmmFormQuery/ }
-        - uri: { exact: /gui_epmmFormQuery }
-      route:
-        # 【修正】只有正式色一個 destination。原本還掛著一個 weight: 0 的
-        # 第二個 destination，問題在 headers.response.set 是【route 層級】的：
-        # 兩個 destination 回來的東西都會被貼上同一個 x-app-track。今天 weight
-        # 是 0 看不出來，但任何人一放量，SOP 唯一的驗證訊號就開始說謊。
-        # 這套機制的定位是「不做百分比分流」，所以不留那個引誘人去改的欄位 ——
-        # 真要放量時再加回來，並同時把 header 改成由 app 依 APP_TRACK 自己發。
-        - destination:
-            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: blue
-            port:
-              number: 8080
-      headers:
-        response:
-          set:
-            x-app-track: "blue"      # 要等於上面的 subset
-      timeout: 15s
-      retries:
-        attempts: 3
-        perTryTimeout: 4s
-        retryOn: "reset,connect-failure,refused-stream"   # 不含 5xx，理由同規則 1
-
-    # =========================================================================
-    # 規則 3：預設路由（沒有 match = 全部命中，一定放最後）
+    # 規則 2：預設路由（沒有 match = 全部命中，一定放最後）
     # =========================================================================
     - name: default
       route:
@@ -123,8 +87,8 @@ spec:
             subset: blue
             port:
               number: 8080
-      # 【修正】原本沒有 timeout。規則 1、2 都有 15s，唯獨 catch-all 沒有 ——
+      # 【修正】原本沒有 timeout。primary 有 15s，唯獨 catch-all 沒有 ——
       # Istio 的 HTTP 請求 timeout 預設是關閉的，所以這條規則接住的請求一旦
-      # 後端卡住，連線就一直掛著，跟另外兩條的行為不一致。
+      # 後端卡住，連線就一直掛著，跟 primary 的行為不一致。
       # 檢查 [12] 要求它等於 primary 的 timeout。
       timeout: 15s
