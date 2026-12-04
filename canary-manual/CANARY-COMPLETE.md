@@ -427,8 +427,10 @@ spec:
 SPA 之後載入的 JS／XHR 不帶這個參數；更關鍵的是 **OIDC callback**：Keycloak 登入完導回的是
 app 設定的 redirect URI，那個網址沒有 `?track`。登入從新色開始（OAuth2 `state` 存在新色 pod 的記憶體裡），
 callback 卻落到正式色，`state` 對不上 → **登入必定失敗**。`pin-green` 靠瀏覽器自動帶上的 cookie 把這些請求
-留在同一色。pin 的 regex 是全字串比對，前後的 `(.*;\s*)?`、`(\s*;.*)?` 是邊界：少了它，
-`xepmm-track=green`、`epmm-track=greenx` 這類值也會被當成這顆 cookie。
+留在同一色。pin 的 regex 是全字串比對，前後的 `(.*;\s*)?`、`(\s*;.*)?` 兩組讓同一個
+`Cookie` header 裡還有別顆 cookie 時照樣比對得到，同時要求這顆的前後是 `;` 邊界：整組拿掉的話
+`a=1; epmm-track=green` 這種請求比對不到（pin 失效）；換成寬鬆的 `.*`，`xepmm-track=green`、
+`epmm-track=greenx` 又會被當成這顆 cookie。validate.sh 要求 regex 就是範本的形式（只換顏色）。
 
 **`Set-Cookie` 一律寫在 `headers.response.add`，不可寫在 `set`。** Istio 對 `set` 的說明是
 *"Overwrite the headers specified by key with the given values"*：app 回應裡的 session cookie 會被蓋掉，

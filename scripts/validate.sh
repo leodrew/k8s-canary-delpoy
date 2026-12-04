@@ -2971,13 +2971,15 @@ assert_cm_key "app.canary.track" '${APP_TRACK:stable}'
 #   3. cookie 屬性錯：SameSite=Strict（Keycloak 跨站導回不帶 cookie → callback 換邊）、
 #      Max-Age 短於 session timeout（session 還在、人卻被換色）、Path 對不上 context prefix。
 #   4. pin 的 regex 沒有邊界或比對到別的值：不該進新色的人被送進新色。
+#   4b. 某條規則（或範本）的 timeout／retries／port／x-app-track 跟 manifest 走樣，
+#      或用 headers.request 改寫請求。
 #   5. 3.4 的 YAML 範本跟閘門脫鉤：範本是拿來整段複製的，壞掉要在 commit 前就知道。
 #
 # 階段靠規則的 name 序列判斷（命名規則在 3.4）；歸不到任何一階段 → FAIL。
 # 階段 2／2.9 認得出來，但不變式還沒實作（US-115）：一律 FAIL，不可以只認得就放行。
 # 期望值全部用推的：正式色＝default 的 subset、新色＝to-<色>；subset／host 推自 DR；
 # context prefix 與 session timeout 推自每一份 track-a ConfigMap；範本的
-# apiVersion／name／namespace／hosts／gateways 要等於實際的 VS manifest。
+# apiVersion／name／namespace／hosts／gateways、各規則的 timeout／retries／port 要等於實際的 VS manifest。
 echo "== [17] VS 發布階段辨識：休息／階段 1 的規則、pin 與 Set-Cookie（manifest ＋ 3.4 範本）=="
 
 VS_PHASE_SCRIPT='
@@ -3064,8 +3066,6 @@ function checkSetCookie(where, value, color) {
 
 function checkPinRegex(where, re, color) {
   if (typeof re !== "string") return fail(where + ": pin 要用 headers.cookie.regex。");
-  // Envoy 用 RE2：lookaround 與 backreference 在 JS 能跑、在叢集上會被拒絕
-  if (/\(\?(=|!|<)|\\[1-9]/.test(re)) return fail(where + ": regex 用了 RE2 不支援的 lookaround／backreference: " + re);
   let r;
   try { r = new RegExp("^(?:" + re + ")$"); } catch (e) { return fail(where + ": regex 無法解析: " + re); }
   const other = subsets.filter(s => s !== color);
@@ -3075,6 +3075,9 @@ function checkPinRegex(where, re, color) {
     ...other.map(o => "epmm-track=" + o)];
   for (const s of yes) if (!r.test(s)) fail(where + ": regex 應該比對到 " + JSON.stringify(s) + "，實際沒有: " + re);
   for (const s of no) if (r.test(s)) fail(where + ": regex 不應該比對到 " + JSON.stringify(s) + ": " + re);
+  // 樣本抽不完所有寫法（多接一個 |其他條件、分隔符放寬），所以再要求整串就是 3.4 的形式
+  const want = "^(.*;\\s*)?" + t + "(\\s*;.*)?$";
+  if (re !== want) fail(where + ": regex 要剛好是 " + want + "，實際: " + re);
 }
 
 function checkVs(where, vs) {
@@ -3115,6 +3118,17 @@ function checkVs(where, vs) {
       }
     }
 
+    // 逾時／重試跟著實際 manifest 走（retryOn 的值由 [12] 把關）：範本與 to-／pin- 規則不能各寫各的
+    if (h.timeout !== ref.primary.timeout) fail(at + ": timeout 要等於 " + vsFile + " 的 primary（" + ref.primary.timeout + "），實際: " + h.timeout);
+    const wantRetries = kind === "default" ? undefined : ref.primary.retries;
+    if (!same(h.retries, wantRetries)) fail(at + ": retries 要是 " + JSON.stringify(wantRetries) + "，實際: " + JSON.stringify(h.retries));
+    const set = h.headers && h.headers.response && h.headers.response.set;
+    const wantSet = kind === "default" ? undefined : { "x-app-track": target };
+    if (!same(set, wantSet)) fail(at + ": headers.response.set 要是 " + JSON.stringify(wantSet) + "，實際: " + JSON.stringify(set));
+    const add = h.headers && h.headers.response && h.headers.response.add;
+    if (kind !== "to" && add !== undefined) fail(at + ": 不該有 headers.response.add。");
+    if (kind === "to" && !same(keysOf(add).map(k => k.toLowerCase()), ["set-cookie"])) fail(at + ": headers.response.add 要剛好是 Set-Cookie，實際: " + JSON.stringify(add));
+
     const route = h.route || [];
     const d = route[0] && route[0].destination;
     if (route.length !== 1 || !d) fail(at + ": 要剛好一個 destination。");
@@ -3122,13 +3136,14 @@ function checkVs(where, vs) {
       if (!subsets.includes(d.subset)) fail(at + ": subset " + JSON.stringify(d.subset) + " 不在 DR subsets 裡。");
       if (d.subset !== target) fail(at + ": 要送去 " + target + "（" + (target === c.fresh ? "新色" : "正式色") + "），實際: " + JSON.stringify(d.subset));
       if (d.host !== drHost) fail(at + ": destination.host 要等於 DR 的 host " + drHost + "，實際: " + JSON.stringify(d.host));
+      if (!same(d.port, ref.port)) fail(at + ": destination.port 要等於 " + vsFile + " 的 default（" + JSON.stringify(ref.port) + "），實際: " + JSON.stringify(d.port));
       const rx = onlyKeys(route[0], ["destination", "weight"]);
       if (rx.length) fail(at + ": route[0] 不認得的欄位 " + rx.join("、") + "。");
     }
 
-    const hx = onlyKeys(h.headers, ["request", "response"])
-      .concat(onlyKeys(h.headers && h.headers.request, ["set", "add"]), onlyKeys(h.headers && h.headers.response, ["set", "add"]));
-    if (hx.length) fail(at + ": headers 底下只認 request／response 的 set／add，實際多了 " + hx.join("、"));
+    // 不認 headers.request：request.set 的 cookie 會蓋掉使用者送來的 session cookie
+    const extraHeaders = onlyKeys(h.headers, ["response"]).concat(onlyKeys(h.headers && h.headers.response, ["set", "add"]));
+    if (extraHeaders.length) fail(at + ": headers 底下只認 response 的 set／add，實際多了 " + extraHeaders.join("、"));
   }
   // Set-Cookie 走遍整份 http：任何 set 裡都不行；add 只允許在 to-<新色> 的 headers.response.add。
   const to = http[0];
@@ -3155,6 +3170,10 @@ function checkVs(where, vs) {
 
 const manifest = loadVs(vsFile);
 if (!manifest) die(vsFile + ": 找不到 kind: VirtualService。");
+const manifestRule = n => ((manifest.spec && manifest.spec.http) || []).find(h => h && h.name === n);
+const mp = manifestRule("primary"), md = manifestRule("default");
+const ref = { primary: mp, port: md && md.route && md.route[0] && md.route[0].destination && md.route[0].destination.port };
+if (!mp || !mp.timeout || !mp.retries || !ref.port) die(vsFile + ": 讀不到 primary 的 timeout／retries 或 default 的 destination.port，無從對照。");
 
 if (aspect === "manifest") {
   const c = checkVs(vsFile, manifest);
