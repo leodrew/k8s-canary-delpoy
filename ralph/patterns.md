@@ -11,7 +11,7 @@
 > 目前的 run 是 ralph/blue-green-routing（US-110～US-118）：track-a 改成 VS 驅動的分階段 blue/green。
 > spec 是 tasks/prd-blue-green-routing.md，第 1 節的「不要推翻的結論」要先讀。
 > US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
-> （[12] colors、[14]）；VS subset 必須是其中一色，兩色對稱在 [13b]。pilot-run 指回正式色是 8.1 的緊急回滾，閘門刻意放行。
+> （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。pilot-run 指回正式色是 8.1 的緊急回滾，閘門刻意放行。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
@@ -182,5 +182,5 @@
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
 - US-112：`APP_TRACK` 目前 blue=`stable`、green=`canary`（app pilot 機制的角色名）；兩份 ConfigMap data 裡的註解也寫了。
-- US-113：VS 搬家時 [12]/[14]/[16] 的 `TRACK_A_VS` 路徑與 CANARY-COMPLETE.md 4.4 的 `base/03-virtualservice.yaml` 指令要一起改。
+- US-113：VS 搬家時 [12]/[16] 的 `TRACK_A_VS` 路徑與 CANARY-COMPLETE.md 4.4 的 `base/03-virtualservice.yaml` 指令要一起改。
 - US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色。
