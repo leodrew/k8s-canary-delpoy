@@ -2,7 +2,7 @@
 # base/ — AuthorizationPolicy（只允許 ingress gateway；CANARY-COMPLETE.md 附錄 B.3，US-108）
 #
 # 【這份在擋什麼】「誰能進哪一色」只由 VirtualService 的路由規則決定，而 VS 只綁在
-#   ingress gateway 上（03-virtualservice.yaml 不含 mesh，3.4）。所以 namespace
+#   ingress gateway 上（../release/30-virtualservice.yaml 不含 mesh，3.4）。所以 namespace
 #   內任何一個 pod 只要直接打 Service 或 pod IP，就完全繞過了 gateway：
 #   想打哪一色就打哪一色（不受任何路由規則限制），也能直接打
 #   actuator 之類只該在叢集內部看的路徑。這份 policy 讓 BFF 的 sidecar 只接受

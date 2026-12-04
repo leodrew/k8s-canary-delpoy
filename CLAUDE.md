@@ -32,10 +32,10 @@ bash scripts/validate.sh      # 或 npm run validate
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
 - **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、VirtualService、PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment；每次
+  DestinationRule、PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment ＋ VirtualService；每次
   發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
-  ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。
+  ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），VirtualService（`30-`）最後，新增檔案時照這個規則編號。
 - **「軌」的權威來源是 pod template 的 `version` label**（DestinationRule 用它分 subset）。
   兩色是 `blue`／`green`，顏色不代表新舊，正式色由 VS 的 `default` 規則決定（目前 `blue`）；
   pilot 使用者靠 `canary=always` cookie 打到另一色（`green`），那一色的正式流量權重是 0。
@@ -63,7 +63,7 @@ bash scripts/validate.sh      # 或 npm run validate
     namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
     兩軌；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
-  - `03-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
+  - `release/30-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
   - pilot match 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
     `/gui_epmmFormQueryX`）。這是 3.4 與 spec 的值，要改得先改 CANARY-COMPLETE.md 3.4。

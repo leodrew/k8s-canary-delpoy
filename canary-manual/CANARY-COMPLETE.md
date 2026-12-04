@@ -50,7 +50,7 @@ gateway 流量。
 
 | 層 | 誰負責 | 壞掉的樣子 | 用什麼看 |
 |---|---|---|---|
-| **① Istio 路由** | `base/` 的 Service / DestinationRule / VirtualService | 503（`UH` / `NC`）、帶 cookie 還是進 stable | 回應的 `x-app-track`、`istioctl proxy-config` |
+| **① Istio 路由** | `base/` 的 Service / DestinationRule、`release/` 的 VirtualService | 503（`UH` / `NC`）、帶 cookie 還是進 stable | 回應的 `x-app-track`、`istioctl proxy-config` |
 | **② BFF 決策** | `canary/` 套件（發 cookie / 趕人 / 逃生門） | 在名單裡卻沒被切過去、被踢來踢去 | pod log 的 `roster reloaded` 與 `canary EVICT_TO_STABLE` |
 | **③ 應用設定載入** | Deployment 的 `SPRING_CONFIG_LOCATION` + ConfigMap | **CrashLoopBackOff**，或更糟：起得來但一堆設定悄悄變成 Java 預設 | `kubectl logs` 的啟動例外、`/actuator/env` |
 | **④ 瀏覽器快取** | `WebAppConfig` 的 `noCache()` + content ETag | 白畫面、靜默混版（看起來像新版 bug，其實不存在） | F12 Network 的 `ETag` / `Cache-Control` |
@@ -68,7 +68,6 @@ track-a/
 │   ├── 00-serviceaccount.yaml
 │   ├── 01-service.yaml
 │   ├── 02-destinationrule.yaml
-│   ├── 03-virtualservice.yaml
 │   ├── 04-poddisruptionbudget.yaml
 │   ├── 05-peerauthentication.yaml     mTLS 模式（附錄 B.3）
 │   └── 06-authorizationpolicy.yaml    只允許 ingress gateway（附錄 B.3）
@@ -76,14 +75,22 @@ track-a/
     ├── 10-configmap-blue.yaml
     ├── 11-configmap-green.yaml
     ├── 20-deployment-blue.yaml
-    └── 21-deployment-green.yaml
+    ├── 21-deployment-green.yaml
+    └── 30-virtualservice.yaml         路由規則（哪一色是正式色）
 ```
+
+**VirtualService 屬於 `release/`，不屬於 `base/`。** 它不是「建一次就不動」的網路設定：分階段發布的
+每一步都是改它的規則（3.4）。跟 Deployment 放同一層，規則與 workload 走同一條 pipeline，
+`git revert` 一次就能回滾兩者；放在 `base/` 的話每個階段與每次緊急回滾都要走單獨 stage 與額外簽核。
+`base/` 的 `03-` 編號留空，不要拿來放別的東西。
 
 原本還有一層 `runtime/`（pilot 名單 ConfigMap，不經過發布流程）。pilot 名單機制停用後整個
 目錄移除（3.8）。
 
 `kubectl apply -f <dir>/` 依**檔名順序**套用，所以 ConfigMap（`10-`/`11-`）一定先於
-workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`。
+workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`。VirtualService（`30-`）排在
+最後：先有 pod 才導流量。但 apply 只決定送出順序、**不會等 pod Ready**，所以「部署新版」與
+「把流量指過去」要分成兩次發布，後者等 `rollout status` 完成才做。
 
 ### 命名規則：固定 `-blue` / `-green`，不帶版本號
 
@@ -256,7 +263,11 @@ a cookie with the TTL will be generated if the cookie is not present."*
 > **`maxEjectionPercent: 50`**：每一色 2 個 pod，熔斷最多踢掉其中 1 個。被踢掉的 pod 上的
 > in-memory session 一樣會掉。
 
-### 3.4 `base/03-virtualservice.yaml`
+### 3.4 `release/30-virtualservice.yaml`
+
+放在 `release/` 是因為每次發布都會改它（理由見第 2 章）。下面是**休息**狀態：一條帶
+`uri.prefix` 的規則指向正式色，加上沒有 match 的 `default` 指向同一色。`uri.prefix` 等於 ConfigMap 的
+`app.context-prefix`。
 
 ```yaml
 spec:
@@ -268,8 +279,7 @@ spec:
     # ===== 規則 1：正式流量 =====
     - name: primary
       match:
-        - uri: { prefix: /gui_epmmFormQuery/ }
-        - uri: { exact: /gui_epmmFormQuery }
+        - uri: { prefix: /gui_epmmFormQuery }     # = app.context-prefix
       route:
         - destination:                          # 【修正】拿掉 weight: 0 的第二個 destination
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
@@ -725,10 +735,10 @@ kubectl -n istio-system get cm istio-sidecar-injector -o jsonpath='{.data.values
 
 ```bash
 kubectl apply -f track-a/base/       # 身分與網路（單獨 stage，需要額外簽核）
-kubectl apply -f track-a/release/    # ConfigMap(10/11) 一定先於 Deployment(20/21)
+kubectl apply -f track-a/release/    # ConfigMap(10/11) → Deployment(20/21) → VirtualService(30)
 ```
 
-`kubectl apply -f <dir>/` 依檔名排序，所以 `10-` `11-` 會先於 `20-` `21-`。
+`kubectl apply -f <dir>/` 依檔名排序，所以 `10-` `11-` 先於 `20-` `21-`，`30-` 最後。
 **不要用 `kubectl apply -f a.yaml -f b.yaml` 手動指定順序** —— 少一個檔就是 `ContainerCreating`。
 
 上面是**空叢集**的順序。叢集裡已經有改名前的 `-stable` / `-canary` 物件時，**不要照這個順序**，
@@ -760,8 +770,8 @@ istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-blue \
 只做一次，只適用於叢集裡已經跑著改名前物件的環境。兩件事決定了順序：
 
 - `kubectl apply` **不會刪除改名前的物件**。新的 `-blue` / `-green` 是另外建立的，舊的會一直跑到有人刪。
-- 直接 `apply -f base/` 會同時拿掉舊 subset、改掉 VS。VS 還指著已經不存在的 subset（或指向的
-  subset 還沒有 pod）的那段時間就是 503。Istio 的
+- 直接 `apply -f base/` 會拿掉舊 subset，直接 `apply -f release/` 會連 VS 一起改掉。VS 指著不存在的
+  subset（或指向的 subset 還沒有 pod）的那段時間就是 503。Istio 的
   [make-before-break](https://istio.io/latest/docs/ops/best-practices/traffic-management/#avoid-503-errors-while-reconfiguring-service-routes)
   順序是：先加 subset、再改 VS、最後才拿掉舊 subset。
 
@@ -775,7 +785,12 @@ canary subset，那裡若是 0 個 pod 就是 `503 UH`（8.2）。`blue` 的 ima
 NS=ea-pmc
 
 # 1. 先建新的 ConfigMap 與 Deployment。此時 DR/VS 還是舊的，新 pod 不屬於任何舊 subset，接不到流量
-kubectl apply -f track-a/release/
+#    【不要 apply 整個 release/】裡面的 30-virtualservice.yaml 指向 blue，而這時 DR 還沒有 blue
+#    subset → 全部 503。會跑 apply -f release/ 的發布 pipeline 在第 3 步之前不能觸發。
+kubectl apply -f track-a/release/10-configmap-blue.yaml
+kubectl apply -f track-a/release/11-configmap-green.yaml
+kubectl apply -f track-a/release/20-deployment-blue.yaml
+kubectl apply -f track-a/release/21-deployment-green.yaml
 kubectl -n $NS rollout status deploy/pmc-epmmformquerygui-blue
 kubectl -n $NS rollout status deploy/pmc-epmmformquerygui-green
 
@@ -791,7 +806,7 @@ istioctl -n $NS proxy-config endpoint deploy/<ingress gateway 的 Deployment> \
   --cluster "outbound|8080|blue|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
 
 # 3. VS 指到 blue，並建立兩色的 PDB
-kubectl apply -f track-a/base/03-virtualservice.yaml
+kubectl apply -f track-a/release/30-virtualservice.yaml
 kubectl apply -f track-a/base/04-poddisruptionbudget.yaml
 
 # 4. 確認正式流量進 blue
@@ -809,7 +824,7 @@ kubectl apply -f track-a/base/
 OLD=<遷移前的 commit>
 # a. 再套一次第 2 步的四個 subset 暫時 DR（第 5 步之後舊 subset 已經不在了）
 kubectl apply -f /tmp/dr-migration.yaml
-# b. 等設定推到 gateway 之後，VS 指回舊 subset
+# b. 等設定推到 gateway 之後，VS 指回舊 subset（遷移前 VS 還在 base/，所以路徑是舊的）
 git show $OLD:canary-manual/track-a/base/03-virtualservice.yaml | kubectl apply -f -
 # c. 確認 x-app-track: stable 之後，DR 回到舊版
 git show $OLD:canary-manual/track-a/base/02-destinationrule.yaml | kubectl apply -f -
@@ -1103,7 +1118,7 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster re
 | # | 手段 | 生效速度 | 對 cookie 持有者 | 什麼時候用 |
 |---|---|---|---|---|
 | 1 | `APP_CANARY_ENABLED=false` + image 改回 stable 版 | 下一次頁面導航 | **乾淨排空，零 503** | **預設做法** |
-| 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue`（`x-app-track` 一起改成 `blue`） | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
+| 2 | `release/30-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue`（`x-app-track` 一起改成 `blue`） | 瞬間 | 立刻全部回 stable | 緊急 |
 | 3 | `replicas → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不要用**：兩色 `replicas` 固定相等且 ≥ 2（3.7） |
 
 ### 8.2 為什麼 `replicas: 0` 是 outage 不是不方便

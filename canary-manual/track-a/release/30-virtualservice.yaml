@@ -1,10 +1,18 @@
 # =============================================================================
 # Track A — VirtualService（整套機制的核心）
 #
-# 設計重點：
+# 【目前狀態：休息】
 #   所有經 gateway 進來的請求 → 100% 進 blue（目前的正式色）；route 只有 blue 一個
-#   destination，green 根本不在裡面。
+#   destination，green 根本不在裡面。這是平常狀態，也是 rollback 要回到的樣子。
 #   顏色不代表新舊：哪一色是正式版就是看這份檔案（CANARY-COMPLETE.md 第 2 章）。
+#
+# 【為什麼在 release/ 而不是 base/】（US-113，CANARY-COMPLETE.md 第 2 章、3.4）
+#   分階段發布的每一步都是改這份檔案，它跟 Deployment 同一層、同一條 pipeline，
+#   git revert 一次就能回滾規則與 workload。搬回 base/ 的話每個階段都要走 base/ 的
+#   單獨 stage 與額外簽核，緊急回滾也一樣。validate.sh 的檢查 [12] 擋 base/ 裡出現 VS。
+#   檔名前綴 30- 排在 ConfigMap（10-/11-）與 Deployment（20-/21-）之後：先有 pod 才導流量。
+#   但 apply 只決定送出順序、【不會等 pod Ready】——「部署新版」與「把流量指過去」
+#   要分成兩次發布，後者等 rollout status 完成才做。
 #
 #   原本排在最前面的 pilot-run 規則（比對 canary=always cookie → green）已經拿掉：
 #   app 層的 pilot 名單機制停用了（CANARY-COMPLETE.md 3.8），不再有人發那顆 cookie。
@@ -20,7 +28,7 @@
 #   這裡的路由規則分軌。
 #   舊版說「一定要有 mesh，否則內部呼叫會隨機打到 canary」—— 那個風險是真的，
 #   但解法不是讓 VS 去管內部呼叫，而是【內部呼叫根本不該進得來】：
-#   06-authorizationpolicy.yaml（US-108）只允許 ingress gateway 的 principal
+#   ../base/06-authorizationpolicy.yaml（US-108）只允許 ingress gateway 的 principal
 #   打 BFF，繞過 gateway 的呼叫會被 403，自然也不會「隨機打到 canary」（例外：
 #   ea-pmc 裡跟 gateway 同用 SA default 的 pod 身分相同、會被放行，見 06 檔頭）。
 #   要加回 mesh 之前，先改那份 AuthorizationPolicy —— 否則 mesh 內的呼叫照樣
@@ -44,8 +52,11 @@ spec:
     # =========================================================================
     - name: primary
       match:
-        - uri: { prefix: /gui_epmmFormQuery/ }
-        - uri: { exact: /gui_epmmFormQuery }
+        # 值 = ConfigMap 的 app.context-prefix（檢查 [12] 兩邊對照）。改了 context
+        # prefix 沒回頭改這裡，正式流量就只剩 default 規則接得到（沒有 retry、沒有
+        # x-app-track）。沒有結尾斜線，所以不帶斜線的入口網址也比對得到；代價是
+        # /gui_epmmFormQueryX 這種路徑也會比對到（休息狀態下它跟 default 同一色）。
+        - uri: { prefix: /gui_epmmFormQuery }
       route:
         # 【修正】只有正式色一個 destination。原本還掛著一個 weight: 0 的
         # 第二個 destination，問題在 headers.response.set 是【route 層級】的：

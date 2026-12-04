@@ -1683,9 +1683,9 @@ done
 #
 # 規則用 name 找（primary / default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
-echo "== [12] VirtualService：retry 不含 5xx、不比對 canary=always、primary 只有正式色、不綁 mesh =="
+echo "== [12] VirtualService：在 release/、uri.prefix 對上 ConfigMap、retry 不含 5xx、不比對 canary=always、primary 只有正式色、不綁 mesh =="
 
-TRACK_A_VS="canary-manual/track-a/base/03-virtualservice.yaml"
+TRACK_A_VS="canary-manual/track-a/release/30-virtualservice.yaml"
 
 VS_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
@@ -1708,12 +1708,57 @@ function rule(name) {
   return r;
 }
 
+if (aspect === "uri-prefix") {
+  // 期望值推自 ConfigMap 的 app.context-prefix（這個 aspect 的其餘參數是 ConfigMap 檔）。
+  if (depFiles.length === 0) {
+    console.error("沒有收到任何 ConfigMap，uri.prefix 無從對照。");
+    process.exit(1);
+  }
+  const wants = [];
+  for (const f of depFiles) {
+    const cm = y.load(fs.readFileSync(f, "utf8"));
+    const app = y.load((cm && cm.data && cm.data["application.yml"]) || "") || {};
+    const p = app.app && app.app["context-prefix"];
+    if (typeof p !== "string" || !p.startsWith("/")) {
+      console.error(f + ": 讀不到 app.context-prefix，uri.prefix 無從對照。");
+      process.exit(1);
+    }
+    wants.push([f, p]);
+  }
+  rule("primary");
+  let failed = false;
+  http.forEach((h, i) => {
+    if (h && h.name === "default") return;   // catch-all，沒有 match（default-timeout 檢查）
+    const where = vsFile + ": 規則 " + ((h && h.name) || "http[" + i + "]");
+    const match = (h && h.match) || [];
+    if (match.length === 0) {
+      console.error(where + " 沒有 match —— 只有最後的 default 可以是 catch-all。");
+      failed = true;
+    }
+    match.forEach((m, j) => {
+      const got = m && m.uri && m.uri.prefix;
+      for (const [f, p] of wants) {
+        if (got !== p) {
+          console.error(where + " 的 match[" + j + "] 的 uri.prefix 要等於 " + f + " 的 app.context-prefix (" + p + ")");
+          console.error("  實際 uri: " + JSON.stringify(m && m.uri));
+          failed = true;
+        }
+      }
+    });
+  });
+  process.exit(failed ? 1 : 0);
+}
+
 if (aspect === "retry") {
   // 先擋「已知會重送 POST 的值」給出最具體的訊息；再要求整組等於 3.4 的目標集合 ——
   // 只擋黑名單的話，retriable-status-codes 或直接寫 "503" 之類的值會靜靜通過。
   const FORBIDDEN = ["5xx", "gateway-error", "retriable-4xx"];
   const WANT = ["reset", "connect-failure", "refused-stream"];
   let failed = false;
+  if (!rule("primary").retries) {
+    console.error(vsFile + ": primary 規則沒有 retries —— 會退回 Istio 的預設重試設定，不是 3.4 的目標。");
+    failed = true;
+  }
   http.forEach((h, i) => {
     if (!h || !h.retries) return;   // 沒有 retries 區塊（default 規則）：不在這項的範圍
     const where = vsFile + ": http[" + i + "] (" + (h.name || "無名") + ")";
@@ -1909,6 +1954,52 @@ for aspect in retry no-canary-cookie default-timeout no-mesh; do
 done
 check "virtualservice colors" \
   node -e "$VS_SCRIPT" "$TRACK_A_VS" colors "${TRACK_A_DEPLOYMENTS[@]}"
+check "virtualservice uri-prefix" \
+  node -e "$VS_SCRIPT" "$TRACK_A_VS" uri-prefix "${TRACK_A_CONFIGMAPS[@]}"
+
+# 分層（US-113，CANARY-COMPLETE.md 第 2 章）：
+#   base/ 裡的 VS 會讓 apply -f base/ 與 apply -f release/ 搶同一個 app-routing —— 誰後跑
+#   誰贏，一次 base/ 發布就能無聲地把路由蓋回舊規則。VS 也要跟 ConfigMap／Deployment
+#   同一個目錄且檔名排在它們後面：apply -f <dir>/ 依檔名順序送出，先有 workload 才導流量。
+VS_LAYER_SCRIPT='
+const fs = require("fs"), path = require("path"), y = require("js-yaml");
+const [baseDir, vsFile, ...workloads] = process.argv.slice(1);
+let failed = false;
+const files = [];
+(function walk(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = dir + "/" + e.name;
+    if (e.isDirectory()) walk(p);
+    else if (/\.(ya?ml|json)$/i.test(e.name)) files.push(p);
+  }
+})(baseDir);
+if (files.length === 0) {
+  console.error(baseDir + ": 讀不到任何 manifest，無從檢查。");
+  process.exit(1);
+}
+const isVs = d => !!d && (d.kind === "VirtualService" || (Array.isArray(d.items) && d.items.some(isVs)));
+for (const f of files) {
+  if (y.loadAll(fs.readFileSync(f, "utf8")).some(isVs)) {
+    console.error(f + ": base/ 底下不得有 kind: VirtualService。");
+    console.error("  VS 每次發布都會改，屬於 release/（跟 Deployment 同一個 commit、git revert 一次回滾）；");
+    console.error("  base/ 留一份的話，apply -f base/ 會把路由蓋回那份舊規則（CANARY-COMPLETE.md 第 2 章）。");
+    failed = true;
+  }
+}
+if (workloads.length === 0) {
+  console.error("沒有收到任何 ConfigMap／Deployment，VS 的套用順序無從對照。");
+  failed = true;
+}
+for (const w of workloads) {
+  if (path.dirname(w) !== path.dirname(vsFile) || !(path.basename(vsFile) > path.basename(w))) {
+    console.error(vsFile + ": 要跟 " + w + " 同一個目錄、而且檔名排在它後面（先有 pod 才導流量）。");
+    failed = true;
+  }
+}
+process.exit(failed ? 1 : 0);
+'
+check "virtualservice layer" \
+  node -e "$VS_LAYER_SCRIPT" canary-manual/track-a/base "$TRACK_A_VS" "${TRACK_A_CONFIGMAPS[@]}" "${TRACK_A_DEPLOYMENTS[@]}"
 
 # =============================================================================
 # [13] DestinationRule 的親和 cookie：名字不撞 app、TTL 不短於 session（US-105）
