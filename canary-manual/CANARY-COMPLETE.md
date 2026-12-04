@@ -265,23 +265,55 @@ a cookie with the TTL will be generated if the cookie is not present."*
 
 ### 3.4 `release/30-virtualservice.yaml`
 
-放在 `release/` 是因為每次發布都會改它（理由見第 2 章）。下面是**休息**狀態：一條帶
-`uri.prefix` 的規則指向正式色，加上沒有 match 的 `default` 指向同一色。`uri.prefix` 等於 ConfigMap 的
-`app.context-prefix`。
+放在 `release/` 是因為每次發布都會改它（理由見第 2 章）。一次發布就是讓這份 VS 依序走過幾個階段，
+每個階段一個 commit。match 是 first-match-wins，**表中規則的順序就是檔案裡的順序**。
+下表與範本以 `blue` 為正式色、`green` 為新色；下一輪角色對調，顏色整組互換。
+
+| 階段 | 規則（依序，寫的是 `name`） | 誰進新色 |
+|---|---|---|
+| 休息 | `primary`、`default` | 沒有人。平常狀態，也是回滾的目標 |
+| 1 人工驗證 | `to-green`、`pin-green`、`primary`、`default` | 開過 `?track=green` 的瀏覽器 |
+| 2 權重放量 | `to-green`、`pin-green`、`pin-blue`、`split`、`default` | 另加依權重分到新色的使用者 |
+| 2.9 排空 | 同階段 2，`split` 是新色 100／正式色 0 | 所有新使用者；舊色上的人靠 `pin-blue` 留到 session 到期 |
+| 3 完成 | `primary`、`default` 都指向 `green` | 所有人（＝新的休息狀態，`green` 成為正式色） |
+
+> 階段 2／2.9 的範本與不變式**還沒寫**。validate.sh 認得它們的規則名稱，但目前套上去一律 FAIL。
+
+#### 規則命名規則
+
+validate.sh 的檢查 [12]、[17] 靠 `name` 判斷 VS 處於哪個階段，歸不到上表任何一列就 FAIL。
+
+| `name` | match | 送去哪裡 |
+|---|---|---|
+| `to-<色>` | `uri.prefix` ＋ `queryParams.track.exact: <色>` | 該色（一定是新色） |
+| `pin-<色>` | `uri.prefix` ＋ cookie `epmm-track=<色>` | 該色 |
+| `split` | `uri.prefix` | 依權重分到兩色（只在階段 2／2.9） |
+| `primary` | `uri.prefix` | 正式色 |
+| `default` | 無（catch-all，一定放最後） | 正式色。**正式色是哪一色就看這條** |
+
+除了 `default`，每條規則的 match 都要帶 `uri.prefix`，值等於 ConfigMap 的 `app.context-prefix`。
+同一條規則只寫一個 match，而且只放上表列的條件：多一個條件，比對到的請求就跟規則名稱說的不一樣。
+
+#### 休息（resting）
 
 ```yaml
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app-routing
+  namespace: ea-pmc
 spec:
   hosts:
     - myapp.example.com           # 【修正】不再列內部 FQDN，理由見下方
   gateways:
     - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
   http:
-    # ===== 規則 1：正式流量 =====
+    # ===== 正式流量 =====
     - name: primary
       match:
         - uri: { prefix: /gui_epmmFormQuery }     # = app.context-prefix
       route:
-        - destination:                          # 【修正】拿掉 weight: 0 的第二個 destination
+        - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
             subset: blue                        # 目前的正式色
             port: { number: 8080 }
@@ -294,7 +326,7 @@ spec:
         perTryTimeout: 4s
         retryOn: "reset,connect-failure,refused-stream"   # 【修正】拿掉 5xx
 
-    # ===== 規則 2：catch-all，一定放最後 =====
+    # catch-all，一定放最後
     - name: default
       route:
         - destination:
@@ -303,6 +335,115 @@ spec:
             port: { number: 8080 }
       timeout: 15s                              # 【修正】原本沒有 timeout
 ```
+
+#### 階段 1：人工驗證
+
+```yaml
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app-routing
+  namespace: ea-pmc
+spec:
+  hosts:
+    - myapp.example.com           # 【修正】不再列內部 FQDN，理由見下方
+  gateways:
+    - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
+  http:
+    # ===== 人工入口：?track=green → 新色，同時種下黏著 cookie =====
+    - name: to-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          queryParams:
+            track: { exact: green }
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green                       # 新色
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+          add:                                  # 一定是 add，不可寫在 set
+            Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== pin：帶著 cookie 的後續請求（JS、XHR、OIDC callback）留在新色 =====
+    - name: pin-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          headers:
+            cookie:
+              regex: "^(.*;\\s*)?epmm-track=green(\\s*;.*)?$"
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== 其餘所有人 → 正式色（跟休息狀態相同） =====
+    - name: primary
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }     # = app.context-prefix
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue                        # 目前的正式色
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "blue" }      # 值要等於這條 route 的 subset
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"   # 【修正】拿掉 5xx
+
+    # catch-all，一定放最後
+    - name: default
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+      timeout: 15s                              # 【修正】原本沒有 timeout
+```
+
+測試人員開 `https://myapp.example.com/gui_epmmFormQuery/?track=green` 進新色。
+
+**階段 1 為什麼一定要 pin 新色。** 只有 `to-green` 的話，只有網址帶 `?track=green` 的那一個請求進新色。
+SPA 之後載入的 JS／XHR 不帶這個參數；更關鍵的是 **OIDC callback**：Keycloak 登入完導回的是
+app 設定的 redirect URI，那個網址沒有 `?track`。登入從新色開始（OAuth2 `state` 存在新色 pod 的記憶體裡），
+callback 卻落到正式色，`state` 對不上 → **登入必定失敗**。`pin-green` 靠瀏覽器自動帶上的 cookie 把這些請求
+留在同一色。pin 的 regex 是全字串比對，前後的 `(.*;\s*)?`、`(\s*;.*)?` 是邊界：少了它，
+`xepmm-track=green`、`epmm-track=greenx` 這類值也會被當成這顆 cookie。
+
+**`Set-Cookie` 一律寫在 `headers.response.add`，不可寫在 `set`。** Istio 對 `set` 的說明是
+*"Overwrite the headers specified by key with the given values"*：app 回應裡的 session cookie 會被蓋掉，
+登入壞掉。上線進到階段 1 時用 `curl -i` 確認回應裡 app 自己的 `set-cookie` 與 `epmm-track` 各自完整。
+
+| cookie 屬性 | 為什麼 |
+|---|---|
+| `Path=/gui_epmmFormQuery` | ＝ `app.context-prefix`：只有這支 app 的請求帶它 |
+| `Max-Age=28800` | 必須 ≥ `server.servlet.session.timeout`（8h）：cookie 先過期，session 還在的使用者就被換色、等於被登出。期限從發出時起算 |
+| `HttpOnly` | 前端程式不需要讀它 |
+| `Secure` | 只經 HTTPS 送出 |
+| `SameSite=Lax` | **必須是 Lax。** Keycloak 導回是跨站的 top-level GET，`Strict` 不帶 cookie → callback 換邊 → 登入失敗 |
+
+回滾＝ `git revert` 回到休息狀態。舊的 `epmm-track` cookie 沒有任何規則比對，自然失效；
+原本在新色上的人會重新登入一次。
 
 修正的理由：
 

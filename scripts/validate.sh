@@ -2061,6 +2061,20 @@ echo "== [13] DestinationRule：affinity cookie 不撞 session cookie、ttl ≥ 
 
 TRACK_A_DR="canary-manual/track-a/base/02-destinationrule.yaml"
 
+# Spring Duration → 秒。[13] 與 [17] 共用同一份解析，兩邊對「8h 是幾秒」不會分歧。
+SPRING_DURATION_JS='
+function toSeconds(v, units) {
+  if (typeof v === "number" && units.plain && Number.isInteger(v)) return v;
+  if (typeof v !== "string") return null;
+  const m = /^(\d+)([a-z]*)$/.exec(v.trim());
+  if (!m) return null;
+  if (m[2] === "") return units.plain ? Number(m[1]) : null;
+  const mul = units.table[m[2]];
+  return mul ? Number(m[1]) * mul : null;
+}
+const SPRING = { plain: true,  table: { s: 1, m: 60, h: 3600, d: 86400 } };
+'
+
 DR_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
 const [drFile, aspect, ...cmFiles] = process.argv.slice(1);
@@ -2112,16 +2126,6 @@ const sessions = cmFiles.map(f => {
   return [f, s || {}];
 });
 
-function toSeconds(v, units) {
-  if (typeof v === "number" && units.plain && Number.isInteger(v)) return v;
-  if (typeof v !== "string") return null;
-  const m = /^(\d+)([a-z]*)$/.exec(v.trim());
-  if (!m) return null;
-  if (m[2] === "") return units.plain ? Number(m[1]) : null;
-  const mul = units.table[m[2]];
-  return mul ? Number(m[1]) * mul : null;
-}
-const SPRING = { plain: true,  table: { s: 1, m: 60, h: 3600, d: 86400 } };
 const PROTO  = { plain: false, table: { s: 1, m: 60, h: 3600 } };
 
 let failed = false;
@@ -2227,7 +2231,7 @@ process.exit(2);
 
 for aspect in cookie-name ttl; do
   check "destinationrule affinity $aspect" \
-    node -e "$DR_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
+    node -e "$SPRING_DURATION_JS$DR_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
 done
 
 # =============================================================================
@@ -2955,6 +2959,253 @@ check "pilot disabled roster" node -e "$PILOT_OFF_SCRIPT" roster "${TRACK_A_ALL_
 check "pilot disabled env" node -e "$PILOT_OFF_SCRIPT" env "${TRACK_A_DEPLOYMENTS[@]}"
 # 寫死 canary 的話 Deployment 的 APP_TRACK 沒人讀，名單停用的那一色照樣驅逐轉址。
 assert_cm_key "app.canary.track" '${APP_TRACK:stable}'
+
+# =============================================================================
+# [17] VS 的發布階段辨識與階段 1 不變式（US-114，CANARY-COMPLETE.md 3.4）
+#
+# 這個檢查在防什麼（每一種 kubectl apply 都照收、探針照綠）：
+#   1. VS 停在「不屬於任何階段」的半套狀態（刪了一條、順序錯、規則改名、match 多塞條件）。
+#      例：只有 to-<色> 沒有 pin-<色> —— JS／XHR 與 OIDC callback 不帶 ?track，登入從新色
+#      開始、callback 落到正式色，OIDC state 對不上，登入必定失敗。
+#   2. Set-Cookie 寫在 headers.*.set：覆寫掉 app 的 session cookie，登入壞掉。
+#   3. cookie 屬性錯：SameSite=Strict（Keycloak 跨站導回不帶 cookie → callback 換邊）、
+#      Max-Age 短於 session timeout（session 還在、人卻被換色）、Path 對不上 context prefix。
+#   4. pin 的 regex 沒有邊界或比對到別的值：不該進新色的人被送進新色。
+#   5. 3.4 的 YAML 範本跟閘門脫鉤：範本是拿來整段複製的，壞掉要在 commit 前就知道。
+#
+# 階段靠規則的 name 序列判斷（命名規則在 3.4）；歸不到任何一階段 → FAIL。
+# 階段 2／2.9 認得出來，但不變式還沒實作（US-115）：一律 FAIL，不可以只認得就放行。
+# 期望值全部用推的：正式色＝default 的 subset、新色＝to-<色>；subset／host 推自 DR；
+# context prefix 與 session timeout 推自每一份 track-a ConfigMap；範本的
+# apiVersion／name／namespace／hosts／gateways 要等於實際的 VS manifest。
+echo "== [17] VS 發布階段辨識：休息／階段 1 的規則、pin 與 Set-Cookie（manifest ＋ 3.4 範本）=="
+
+VS_PHASE_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [aspect, drFile, vsFile, docFile, ...cmFiles] = process.argv.slice(1);
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+function die(...lines) { fail(...lines); process.exit(1); }
+const loadVs = f => y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean).find(d => d.kind === "VirtualService");
+
+const dr = y.loadAll(fs.readFileSync(drFile, "utf8")).filter(Boolean).find(d => d.kind === "DestinationRule");
+const subsets = ((dr && dr.spec && dr.spec.subsets) || []).map(s => s && s.name);
+const drHost = dr && dr.spec && dr.spec.host;
+if (subsets.length < 2 || !drHost) die(drFile + ": 讀不到 DestinationRule 的 host 與兩個 subset，VS 無從對照。");
+
+if (cmFiles.length === 0) die("沒有收到任何 ConfigMap，uri.prefix 與 Max-Age 無從對照。");
+const cms = cmFiles.map(f => {
+  const cm = y.load(fs.readFileSync(f, "utf8"));
+  const app = y.load((cm && cm.data && cm.data["application.yml"]) || "") || {};
+  const prefix = app.app && app.app["context-prefix"];
+  const raw = app.server && app.server.servlet && app.server.servlet.session && app.server.servlet.session.timeout;
+  const sec = toSeconds(raw, SPRING);
+  if (typeof prefix !== "string" || !prefix.startsWith("/")) die(f + ": 讀不到 app.context-prefix。");
+  if (sec === null || sec <= 0) die(f + ": server.servlet.session.timeout = " + JSON.stringify(raw) + " 讀不到、解析不了或永不逾時，Max-Age 無從對照。");
+  return { f, prefix, raw, sec };
+});
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const keysOf = o => Object.keys(o || {}).sort();
+const onlyKeys = (o, allowed) => keysOf(o).filter(k => !allowed.includes(k));
+const cookieHeaders = o => keysOf(o).filter(k => k.toLowerCase() === "set-cookie");
+
+// 依 name 序列判斷階段。回傳 { phase, fresh（新色）, official（正式色） }，歸不到回傳字串原因。
+function classify(http) {
+  const names = http.map(h => (h && h.name) || "(無名)");
+  const def = http[http.length - 1];
+  if (!def || def.name !== "default") return "最後一條規則要是 default";
+  const dest = (def.route || []).map(r => r && r.destination && r.destination.subset);
+  if (dest.length !== 1 || !subsets.includes(dest[0])) return "default 要剛好一個指向 DR subset 的 destination（正式色由它決定），實際: " + JSON.stringify(dest);
+  const official = dest[0];
+  if (same(names, ["primary", "default"])) return { phase: "休息", official };
+  const m = /^to-(.+)$/.exec(names[0]);
+  if (!m) return "規則序列 " + names.join("、") + " 不是任何一個階段";
+  const fresh = m[1];
+  if (!subsets.includes(fresh)) return "to-" + fresh + " 的顏色不在 DR subsets（" + subsets.join("／") + "）裡";
+  if (fresh === official) return "to-" + fresh + " 指的是正式色（default 也指向 " + official + "）：?track 入口要指向新色";
+  if (same(names, ["to-" + fresh, "pin-" + fresh, "primary", "default"])) return { phase: "1", fresh, official };
+  if (same(names, ["to-" + fresh, "pin-" + fresh, "pin-" + official, "split", "default"])) {
+    const w = c => (http[3].route || []).filter(r => r && r.destination && r.destination.subset === c).map(r => r.weight);
+    return { phase: same(w(fresh), [100]) && same(w(official), [0]) ? "2.9" : "2", fresh, official };
+  }
+  return "規則序列 " + names.join("、") + " 不是任何一個階段（階段 1 要剛好是 to-" + fresh + "、pin-" + fresh + "、primary、default）";
+}
+
+function checkSetCookie(where, value, color) {
+  if (typeof value !== "string") return fail(where + ": Set-Cookie 要是字串。");
+  const [pair, ...rest] = value.split(";").map(s => s.trim());
+  if (pair !== "epmm-track=" + color) fail(where + ": Set-Cookie 的值要是 epmm-track=" + color + "，實際: " + pair);
+  const attrs = new Map();
+  for (const a of rest) {
+    const i = a.indexOf("=");
+    const k = (i < 0 ? a : a.slice(0, i)).trim().toLowerCase();
+    if (attrs.has(k)) fail(where + ": Set-Cookie 的屬性 " + k + " 重複。");
+    attrs.set(k, i < 0 ? true : a.slice(i + 1).trim());
+  }
+  const want = ["httponly", "max-age", "path", "samesite", "secure"];
+  if (!same([...attrs.keys()].sort(), want)) {
+    fail(where + ": Set-Cookie 的屬性要剛好是 Path、Max-Age、HttpOnly、Secure、SameSite，實際: " + rest.join("; "));
+  }
+  for (const k of ["httponly", "secure"]) if (attrs.get(k) !== true) fail(where + ": Set-Cookie 要有 " + k + "（不帶值）。");
+  if (String(attrs.get("samesite")).toLowerCase() !== "lax") {
+    fail(where + ": SameSite 要是 Lax，實際: " + attrs.get("samesite"),
+      "  Keycloak 導回是跨站 top-level GET：Strict 不帶 cookie → callback 換色 → 登入失敗。");
+  }
+  const age = String(attrs.get("max-age"));
+  for (const c of cms) {
+    if (attrs.get("path") !== c.prefix) fail(where + ": Path 要等於 " + c.f + " 的 app.context-prefix（" + c.prefix + "），實際: " + attrs.get("path"));
+    if (!/^[0-9]+$/.test(age) || Number(age) < c.sec) {
+      fail(where + ": Max-Age = " + age + "，要 >= " + c.f + " 的 session timeout " + c.raw + "（" + c.sec + " 秒）。",
+        "  cookie 先過期：session 還在的使用者被換色，等於被登出。");
+    }
+  }
+}
+
+function checkPinRegex(where, re, color) {
+  if (typeof re !== "string") return fail(where + ": pin 要用 headers.cookie.regex。");
+  // Envoy 用 RE2：lookaround 與 backreference 在 JS 能跑、在叢集上會被拒絕
+  if (/\(\?(=|!|<)|\\[1-9]/.test(re)) return fail(where + ": regex 用了 RE2 不支援的 lookaround／backreference: " + re);
+  let r;
+  try { r = new RegExp("^(?:" + re + ")$"); } catch (e) { return fail(where + ": regex 無法解析: " + re); }
+  const other = subsets.filter(s => s !== color);
+  const t = "epmm-track=" + color;
+  const yes = [t, "a=1; " + t, t + "; b=2", "a=1; " + t + "; b=2"];
+  const no = ["x" + t, t + "x", "a=1; x" + t, t + "x; b=2", "a=" + color, "other=" + t, "a=1; b=2",
+    ...other.map(o => "epmm-track=" + o)];
+  for (const s of yes) if (!r.test(s)) fail(where + ": regex 應該比對到 " + JSON.stringify(s) + "，實際沒有: " + re);
+  for (const s of no) if (r.test(s)) fail(where + ": regex 不應該比對到 " + JSON.stringify(s) + ": " + re);
+}
+
+function checkVs(where, vs) {
+  const http = vs && vs.spec && vs.spec.http;
+  if (!Array.isArray(http) || http.length === 0) { fail(where + ": 沒有 spec.http。"); return null; }
+  const c = classify(http);
+  if (typeof c === "string") { fail(where + ": 無法歸類發布階段 —— " + c, "  命名與各階段的規則序列見 CANARY-COMPLETE.md 3.4。"); return null; }
+  if (c.phase !== "休息" && c.phase !== "1") {
+    fail(where + ": 這是階段 " + c.phase + "，它的不變式還沒實作（US-115），不能放行。");
+    return c;
+  }
+  for (const h of http) {
+    const at = where + "（階段 " + c.phase + "）規則 " + h.name;
+    const kind = h.name.startsWith("to-") ? "to" : h.name.startsWith("pin-") ? "pin" : h.name;
+    const target = kind === "to" || kind === "pin" ? c.fresh : c.official;
+    const extra = onlyKeys(h, ["name", "match", "route", "headers", "timeout", "retries"]);
+    if (extra.length) fail(at + ": 不認得的欄位 " + extra.join("、") + " —— 它會改變這條規則的行為。");
+
+    if (kind === "default") {
+      if (h.match !== undefined) fail(at + ": default 不可以有 match。");
+    } else {
+      const ms = h.match || [];
+      const m = ms[0] || {};
+      const want = kind === "to" ? ["queryParams", "uri"] : kind === "pin" ? ["headers", "uri"] : ["uri"];
+      if (ms.length !== 1 || !same(keysOf(m), want)) {
+        fail(at + ": 要剛好一個 match，條件剛好是 " + want.join(" ＋ ") + "，實際: " + JSON.stringify(h.match));
+      }
+      for (const cm of cms) {
+        if (!same(m.uri, { prefix: cm.prefix })) fail(at + ": match 的 uri 要是 prefix " + cm.prefix + "（" + cm.f + "），實際: " + JSON.stringify(m.uri));
+      }
+      if (kind === "to" && !same(m.queryParams, { track: { exact: c.fresh } })) {
+        fail(at + ": queryParams 要剛好是 track.exact = " + c.fresh + "（新色），實際: " + JSON.stringify(m.queryParams));
+      }
+      if (kind === "pin") {
+        if (!same(keysOf(m.headers), ["cookie"]) || !same(keysOf(m.headers.cookie), ["regex"])) {
+          fail(at + ": match.headers 要剛好是 cookie.regex，實際: " + JSON.stringify(m.headers));
+        } else checkPinRegex(at, m.headers.cookie.regex, c.fresh);
+      }
+    }
+
+    const route = h.route || [];
+    const d = route[0] && route[0].destination;
+    if (route.length !== 1 || !d) fail(at + ": 要剛好一個 destination。");
+    else {
+      if (!subsets.includes(d.subset)) fail(at + ": subset " + JSON.stringify(d.subset) + " 不在 DR subsets 裡。");
+      if (d.subset !== target) fail(at + ": 要送去 " + target + "（" + (target === c.fresh ? "新色" : "正式色") + "），實際: " + JSON.stringify(d.subset));
+      if (d.host !== drHost) fail(at + ": destination.host 要等於 DR 的 host " + drHost + "，實際: " + JSON.stringify(d.host));
+      const rx = onlyKeys(route[0], ["destination", "weight"]);
+      if (rx.length) fail(at + ": route[0] 不認得的欄位 " + rx.join("、") + "。");
+    }
+
+    const hx = onlyKeys(h.headers, ["request", "response"])
+      .concat(onlyKeys(h.headers && h.headers.request, ["set", "add"]), onlyKeys(h.headers && h.headers.response, ["set", "add"]));
+    if (hx.length) fail(at + ": headers 底下只認 request／response 的 set／add，實際多了 " + hx.join("、"));
+  }
+  // Set-Cookie 走遍整份 http：任何 set 裡都不行；add 只允許在 to-<新色> 的 headers.response.add。
+  const to = http[0];
+  const allowed = c.phase === "1" && to.headers && to.headers.response && to.headers.response.add;
+  (function walk(o, path) {
+    if (!o || typeof o !== "object") return;
+    for (const [k, v] of Object.entries(o)) {
+      if (k === "set" && cookieHeaders(v).length) {
+        fail(where + ": " + path + ".set 含 Set-Cookie —— set 會覆寫掉 app 的 session cookie，登入壞掉；只能用 add。");
+      }
+      if (k === "add" && v !== allowed && cookieHeaders(v).length) {
+        fail(where + ": " + path + ".add 不該有 Set-Cookie（這個階段只有 to-<新色> 的 headers.response.add 可以發）。");
+      }
+      walk(v, path + "." + k);
+    }
+  })(http, "spec.http");
+  if (c.phase === "1") {
+    const ks = cookieHeaders(allowed || {});
+    if (ks.length !== 1) fail(where + ": 規則 " + to.name + " 的 headers.response.add 要剛好一個 Set-Cookie（讓後續請求被 pin 認得）。");
+    else checkSetCookie(where + " 規則 " + to.name, allowed[ks[0]], c.fresh);
+  }
+  return c;
+}
+
+const manifest = loadVs(vsFile);
+if (!manifest) die(vsFile + ": 找不到 kind: VirtualService。");
+
+if (aspect === "manifest") {
+  const c = checkVs(vsFile, manifest);
+  if (!failed) console.log("目前階段: " + c.phase + "（正式色 " + c.official + "）");
+} else if (aspect === "templates") {
+  const lines = fs.readFileSync(docFile, "utf8").split(/\r?\n/);
+  const blocks = fenceBlocks(lines);
+  const fenced = fencedLines(blocks);
+  const head = i => !fenced.has(i) && /^#{1,3} /.test(lines[i]);
+  const start = lines.findIndex((l, i) => head(i) && l.startsWith("### 3.4 "));
+  if (start < 0) die(docFile + ": 找不到 ### 3.4 標題，範本無從檢查。");
+  let end = start + 1;
+  while (end < lines.length && !head(end)) end++;
+  const seen = [];
+  for (const b of blocks.filter(b => b.start > start && b.start < end)) {
+    const where = docFile + " 第 " + (b.start + 1) + " 行的區塊";
+    const body = lines.slice(b.start + 1, b.end).map(l => fenceBody(l, b.open)).join("\n");
+    if (b.status !== "closed") { fail(where + ": 沒有正常結束。"); continue; }
+    if (!/^(yaml|yml)$/i.test(b.open.lang)) {
+      if (/VirtualService|^\s*http:/m.test(body)) fail(where + ": 看起來是 VS，但 fence 沒標 yaml —— 會逃過檢查。");
+      continue;
+    }
+    let docs;
+    try { docs = y.loadAll(body).filter(Boolean); } catch (e) { fail(where + ": YAML 解析失敗: " + e.reason); continue; }
+    if (docs.length !== 1 || docs[0].kind !== "VirtualService") {
+      fail(where + ": 3.4 的每個 yaml 區塊都要是一份完整的 VirtualService（可直接複製）。");
+      continue;
+    }
+    const t = docs[0];
+    const pick = v => [v.apiVersion, v.metadata && v.metadata.name, v.metadata && v.metadata.namespace, v.spec && v.spec.hosts, v.spec && v.spec.gateways];
+    if (!same(pick(t), pick(manifest))) {
+      fail(where + ": apiVersion／name／namespace／hosts／gateways 要等於 " + vsFile,
+        "  範本: " + JSON.stringify(pick(t)), "  manifest: " + JSON.stringify(pick(manifest)));
+    }
+    const c = checkVs(where, t);
+    if (c) seen.push(c.phase);
+  }
+  for (const p of ["休息", "1"]) {
+    if (!seen.includes(p)) fail(docFile + ": 3.4 缺少階段「" + p + "」的 VS 範本（找到: " + (seen.join("、") || "沒有") + "）。");
+  }
+} else {
+  die("VS_PHASE_SCRIPT: 不認得的 aspect " + aspect);
+}
+process.exit(failed ? 1 : 0);
+'
+
+TRACK_A_DOC="canary-manual/CANARY-COMPLETE.md"
+for aspect in manifest templates; do
+  check "virtualservice phase $aspect" \
+    node -e "$GUIDE_FENCE_JS$SPRING_DURATION_JS$VS_PHASE_SCRIPT" "$aspect" "$TRACK_A_DR" "$TRACK_A_VS" "$TRACK_A_DOC" "${TRACK_A_CONFIGMAPS[@]}"
+done
 
 # --- 總結 --------------------------------------------------------------------
 echo
