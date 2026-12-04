@@ -20,6 +20,11 @@
 
 ## 0. 這套機制在做什麼
 
+> **物件用顏色命名：`blue` / `green`（第 2 章）。顏色不代表新舊，正式色由 VirtualService 決定。**
+> 目前的正式色是 `blue`。本章到第 8 章的流程說明裡，**stable ＝ 正式色（目前 `blue`）**、
+> **canary ＝ 部署新版的另一色（目前 `green`）**；`canary=always` cookie、`APP_TRACK`、
+> `APP_CANARY_ENABLED`、`app.canary.*` 是 app 的 pilot 機制自己的名稱，不是物件名稱。
+
 正式流量的權重**永遠**是 stable 100 / canary 0。只有帶 `canary=always` cookie 的 pilot 使用者
 會被 Istio 送進 canary。cookie 由 stable pod 在**登入成功那一刻**依名單自動發放。
 
@@ -71,10 +76,10 @@ track-a/
 │   ├── 05-peerauthentication.yaml     mTLS 模式（附錄 B.3）
 │   └── 06-authorizationpolicy.yaml    只允許 ingress gateway（附錄 B.3）
 ├── release/       變更頻率：每次發布              → 發布 pipeline
-│   ├── 10-configmap-stable.yaml
-│   ├── 11-configmap-canary.yaml
-│   ├── 20-deployment-stable.yaml
-│   └── 21-deployment-canary.yaml
+│   ├── 10-configmap-blue.yaml
+│   ├── 11-configmap-green.yaml
+│   ├── 20-deployment-blue.yaml
+│   └── 21-deployment-green.yaml
 └── runtime/       變更頻率：pilot 期間一天數次    → 獨立，不經過發布流程
     └── 05-configmap-canary-pilot.yaml
 ```
@@ -82,14 +87,20 @@ track-a/
 `kubectl apply -f <dir>/` 依**檔名順序**套用，所以 ConfigMap（`10-`/`11-`）一定先於
 workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`。
 
-### 命名規則：固定 `-stable` / `-canary`，不帶版本號
+### 命名規則：固定 `-blue` / `-green`，不帶版本號
+
+**顏色不代表新舊。** `blue` 與 `green` 是兩個規格對稱的位置（`replicas` 相等且 ≥ 2），
+哪一色是正式版**只由 VirtualService 決定**（目前是 `blue`）。每發布一輪角色對調：新版部署到
+上一輪的另一色，切換完成後它就是正式色。物件名稱、subset、label 永遠不用跟著改。
+需要說「哪一份是新版」時看 VS，不要從名字猜。
 
 | 物件 | 名稱 | 帶版本號？ |
 |---|---|---|
-| Deployment | `pmc-epmmformquerygui-stable` / `-canary` | ✗ |
-| ConfigMap（應用設定） | `pmc-epmmformquery-config-stable` / `-canary` | ✗ |
+| Deployment | `pmc-epmmformquerygui-blue` / `-green` | ✗ |
+| ConfigMap（應用設定） | `pmc-epmmformquery-config-blue` / `-green` | ✗ |
 | ConfigMap（pilot 名單） | `pmc-epmmformquery-canary-pilot` | ✗ |
-| Service / DestinationRule / VirtualService / ServiceAccount | 單一物件，兩軌共用 | ✗ |
+| DestinationRule subset／pod template `version` label | `blue` / `green` | ✗ |
+| Service / DestinationRule / VirtualService / ServiceAccount | 單一物件，兩色共用 | ✗ |
 | **container image** | `your-registry/pmc-epmmformquerygui:1.3.0` | **✓ 唯一一處** |
 
 > **改動重點：整個 repo 只剩 image tag 一處帶版本號。**
@@ -101,9 +112,9 @@ workload（`20-`/`21-`）建立。順序反了 pod 會卡在 `ContainerCreating`
 
 一份共用 ConfigMap 有三個具體問題：
 
-1. **CSP / 外部 API URL 這類設定改不動。** canary 的新前端要多一個 `connect-src` origin，
-   或要指向不同的 `DOWNSTREAM_API_URL`，你必須改到 stable 也在讀的那份 → 連 stable 一起滾動。
-2. **canary 期間兩軌必然要不同設定**（至少 `APP_CANARY_ENABLED`），共用一份就得靠 env 覆蓋，
+1. **CSP / 外部 API URL 這類設定改不動。** 新版的前端要多一個 `connect-src` origin，
+   或要指向不同的 `DOWNSTREAM_API_URL`，你必須改到正式色也在讀的那份 → 連正式色一起滾動。
+2. **發布期間兩色必然要不同設定**（至少 `APP_CANARY_ENABLED`），共用一份就得靠 env 覆蓋，
    而 env 覆蓋在 `SPRING_CONFIG_LOCATION` 的 replace 語意下容易看不出全貌。
 3. **版本化命名 + cleanup 會互咬。** 舊做法把 ConfigMap 命名成 `...-config-1.2.3` 並保留舊版供回滾，
    但 `scripts/canary.sh cleanup` 預設只留 3 個。回滾超過 3 版 → ConfigMap 不存在 →
@@ -208,11 +219,16 @@ spec:
       baseEjectionTime: 30s
       maxEjectionPercent: 50
   subsets:
-    - name: stable
-      labels: { version: stable }
-    - name: canary
-      labels: { version: canary }
+    - name: blue
+      labels: { version: blue }
+    - name: green
+      labels: { version: green }
 ```
+
+subset 名稱就是顏色，集合必須等於兩份 Deployment 的 pod template `version` label
+（validate.sh 檢查 [13b]）：對不上的 subset 沒有 endpoint → `503 UH`。顏色不代表新舊，
+正式色由 VS 決定（第 2 章）。上面的 `consistentHash` 寫在 `spec.trafficPolicy`、subset 不覆寫，
+兩色都套用。
 
 `【修正】` **親和 cookie 改名 `epmm-affinity`。** Envoy 對這顆 cookie 的行為是
 「請求裡沒有就自己發一顆」，所以名字若跟應用的 session cookie 撞在一起，
@@ -228,7 +244,7 @@ Spring 會退回預設的 `JSESSIONID` —— 正好就是舊設定裡叫 Envoy 
 a cookie with the TTL will be generated if the cookie is not present."*
 
 **TTL 短於 session timeout 的後果：** session 是 in-memory 的，只存在當初建立它的那一個 pod。
-親和 cookie 一過期，下一個請求就沒有它 → Envoy 重新產生一顆、重新雜湊 → stable 有 2 個 pod，
+親和 cookie 一過期，下一個請求就沒有它 → Envoy 重新產生一顆、重新雜湊 → 每一色有 2 個 pod，
 可能落到**沒有這個 session 的 pod** → 那個 pod 把他當成未登入，重走一次登入流程。servlet session 明明還活著
 （沒到 8h），卻在親和 cookie 到期（舊值是 3 小時）時被「靜默登出」，沒有任何錯誤訊息。
 所以 `ttl` 必須 **≥** 每一份 track-a ConfigMap 的 `server.servlet.session.timeout`；validate.sh
@@ -240,9 +256,8 @@ a cookie with the TTL will be generated if the cookie is not present."*
 > in seconds, between client requests before the servlet container will invalidate this session."*）。連續操作超過 8 小時的使用者，在親和 cookie 到期的那一刻仍可能被
 > 換到另一個 pod。根本解是 Spring Session ＋ Redis（不在這次範圍）。
 
-> **`maxEjectionPercent: 50` 對 canary 永遠不會生效**（1 個 pod 的 50% = 0 個）。
-> 這剛好是好事 —— 踢掉唯一的 canary pod 等於讓所有 cookie 持有者吃 503。
-> 但不要把它當成 canary 還有熔斷保護。
+> **`maxEjectionPercent: 50`**：每一色 2 個 pod，熔斷最多踢掉其中 1 個。被踢掉的 pod 上的
+> in-memory session 一樣會掉。
 
 ### 3.4 `base/03-virtualservice.yaml`
 
@@ -263,11 +278,11 @@ spec:
       route:
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: canary
+            subset: green
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "canary" }
+          set: { x-app-track: "green" }
       timeout: 15s
       retries:
         attempts: 3
@@ -280,13 +295,13 @@ spec:
         - uri: { prefix: /gui_epmmFormQuery/ }
         - uri: { exact: /gui_epmmFormQuery }
       route:
-        - destination:                          # 【修正】拿掉 weight: 0 的 canary destination
+        - destination:                          # 【修正】拿掉 weight: 0 的第二個 destination
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: stable
+            subset: blue                        # 目前的正式色
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "stable" }
+          set: { x-app-track: "blue" }
       timeout: 15s
       retries:
         attempts: 3
@@ -298,7 +313,7 @@ spec:
       route:
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: stable
+            subset: blue
             port: { number: 8080 }
       timeout: 15s                              # 【修正】原本沒有 timeout
 ```
@@ -307,12 +322,12 @@ spec:
 
 **`【修正】` `gateways` 拿掉 `mesh`、`hosts` 拿掉內部 FQDN。**
 原本的寫法是「寫了 gateway 就不含 mesh，要顯式加回來」，用意是讓 mesh 內部對
-`pmc-epmmformquerygui-svc` 的呼叫也套用這裡的路由，否則內部呼叫會在 stable 和
-canary 的 pod 之間隨機分配。那個風險是真的，但使用者 2026-11-28 確認公司叢集的
+`pmc-epmmformquerygui-svc` 的呼叫也套用這裡的路由，否則內部呼叫會在兩色的
+pod 之間隨機分配。那個風險是真的，但使用者 2026-11-28 確認公司叢集的
 VirtualService 都沒有綁 `mesh` —— 沒有任何 mesh 內的呼叫需要靠這支 VS 分軌。
 所以解法改成**讓內部呼叫根本進不來**：附錄 B.3 的 AuthorizationPolicy（US-108 落地）只允許
 ingress gateway 的 principal 打 BFF，繞過 gateway 的呼叫會被 403，自然也不會
-「隨機打到 canary」；VS 只負責 gateway 進來的流量。例外：這個環境的 gateway 用
+「隨機打到新版那一色」；VS 只負責 gateway 進來的流量。例外：這個環境的 gateway 用
 `ea-pmc` 的 SA `default`，同 namespace 裡同樣用 `default` 跑的 pod 身分相同、會被
 放行（見 B.3 的說明）。反過來說，**要加回 `mesh` 之前必須先改那份
 AuthorizationPolicy**，否則 mesh 內呼叫照樣被 403。
@@ -324,10 +339,10 @@ AuthorizationPolicy**，否則 mesh 內呼叫照樣被 403。
 （所以實務上瀏覽器不會把它送到別的路徑），但路由規則本身沒有對應的護欄，
 一旦有人把 cookie path 改回 `/`，就會變成跨 app 劫持。加一行成本為零。
 
-**`【修正】` 規則 2 拿掉 `weight: 0` 的 canary destination。**
-`headers.response.set` 是 **route 層級**的，不是 destination 層級。原本那條 route
-同時含 stable(100) 與 canary(0)，兩個 destination 回來的東西都會被貼上
-`x-app-track: stable`。今天 weight 是 0 所以看不出來，但**任何人一放量，
+**`【修正】` 規則 2 拿掉 `weight: 0` 的第二個 destination。**
+規則層級的 `headers.response.set` 是整條 **route** 的，不是 destination 層級。原本那條 route
+同時含正式色(100) 與新版色(0)，兩個 destination 回來的東西都會被貼上
+同一個 `x-app-track`。今天 weight 是 0 所以看不出來，但**任何人一放量，
 SOP 唯一的驗證訊號就開始說謊**。這套機制的定位是「不做百分比分流」，
 那就不要留一個 weight 欄位在那裡引誘人去改它 —— 真要放量時再加回來，
 並同時把 header 改成由 app 依 `APP_TRACK` 自己發。
@@ -340,7 +355,7 @@ Envoy 的 `reset` 也涵蓋「app 已經收到請求、但沒回應就斷線／�
 仍可能被重送。要完全排除，得改用 Envoy 的 `reset-before-request`（只重試還沒送到
 upstream 的請求）；目前的目標刻意維持 `reset`，這是已知的殘餘風險。
 
-### 3.5 `release/10-configmap-stable.yaml` 與 `11-configmap-canary.yaml`
+### 3.5 `release/10-configmap-blue.yaml` 與 `11-configmap-green.yaml`
 
 兩份的差異**只有 `metadata.name`、`labels.track`，以及第 3.5.1 節列的那幾個 key**。
 其餘逐字相同。
@@ -349,11 +364,11 @@ upstream 的請求）；目前的目標刻意維持 `reset`，這是已知的殘
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: pmc-epmmformquery-config-stable     # canary 版：...-config-canary
+  name: pmc-epmmformquery-config-blue       # green 版：...-config-green
   namespace: ea-pmc
   labels:
     app: pmc-epmmformquerygui
-    track: stable                           # canary 版：canary
+    track: blue                             # green 版：green
 # 【修正】沒有 immutable: true —— 固定名稱的 ConfigMap 必須可以 apply 覆寫，
 #         留著 immutable 會讓 kubectl apply 直接噴 "field is immutable"
 data:
@@ -485,33 +500,35 @@ data:
 
 #### 3.5.1 兩份 ConfigMap 唯一該不同的地方
 
-| key | stable | canary | 為什麼 |
-|---|---|---|---|
-| `metadata.name` | `...-config-stable` | `...-config-canary` | 各自掛載 |
-| `metadata.labels.track` | `stable` | `canary` | 方便 `kubectl get cm -l track=canary` |
-| `app.security.csp-policy` | 現行政策 | **可以先加新 origin** | canary 前端要多打一個外部服務時，不必動到 stable |
-| `app.downstream.base-url` / `app.third-party.base-url` | 正式後端 | **可以指向 canary 後端** | 這是拆兩份之後才做得到的事，見附錄 A |
-| `logging.level.*` | INFO | 可以開 DEBUG | canary 只有 pilot 使用者，log 量可控 |
+下表的「正式色」「新版色」是**角色**不是物件：目前正式色是 `blue`、新版部署在 `green`，下一輪對調。
 
-**除了這幾行，其他每一個字都必須相同。** promote 的時候是把 canary 那份的 `data:`
-整段複製進 stable 那份 —— 差異越少，複製時越不容易出事。
+| key | 正式色 | 新版色 | 為什麼 |
+|---|---|---|---|
+| `metadata.name` | `...-config-<色>` | `...-config-<另一色>` | 各自掛載（這一列與下一列跟角色無關） |
+| `metadata.labels.track` | 自己的顏色 | 自己的顏色 | 方便 `kubectl get cm -l track=green` |
+| `app.security.csp-policy` | 現行政策 | **可以先加新 origin** | 新版前端要多打一個外部服務時，不必動到正式色 |
+| `app.downstream.base-url` / `app.third-party.base-url` | 正式後端 | **可以指向新版後端** | 這是拆兩份之後才做得到的事，見附錄 A |
+| `logging.level.*` | INFO | 可以開 DEBUG | 新版只有少數使用者，log 量可控 |
+
+**除了這幾行，其他每一個字都必須相同。** 下一輪發布時角色對調，新版色的 `data:` 是從正式色
+整段複製過來再改的 —— 差異越少，複製時越不容易出事。
 
 > `APP_CANARY_ENABLED` / `APP_TRACK` **不要寫死在 ConfigMap 裡**，維持用 Deployment 的 env 注入。
 > 關閉 canary 時只要改一個 env，不必動設定檔。
 
-### 3.6 `release/20-deployment-stable.yaml`
+### 3.6 `release/20-deployment-blue.yaml`
 
 只列跟現況不同的部分，其餘（securityContext、topologySpreadConstraints、preStop、
 `holdApplicationUntilProxyStarts`）維持原樣 —— 那些寫得很好，不要動。
 
 ```yaml
 spec:
-  replicas: 2
+  replicas: 2            # 兩色相等且 ≥ 2（3.7）
   template:
     metadata:
       labels:
         app: pmc-epmmformquerygui
-        version: stable
+        version: blue    # 顏色，不代表新舊
       annotations:
         # 【修正】原本是 config-version: "1.2.3"。
         # 改成 ConfigMap data 區塊的 sha256 前 8 碼，由 scripts/sync-config-hash.sh 回寫。
@@ -527,7 +544,7 @@ spec:
             - name: SPRING_CONFIG_LOCATION
               value: "file:/app/config/application.yml"
             - name: APP_TRACK
-              value: "stable"
+              value: "stable"        # app 的 pilot 機制角色，不是顏色
             - name: POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
 
@@ -560,7 +577,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: pmc-epmmformquery-config-stable    # 【修正】固定名稱，不帶版本號
+            name: pmc-epmmformquery-config-blue      # 【修正】固定名稱，不帶版本號
         - name: tmp
           emptyDir: {}
         - name: canary-pilot
@@ -594,25 +611,24 @@ spec:
 > ```
 > **在那行上線之前，不要相信探針的綠燈。**
 
-### 3.7 `release/21-deployment-canary.yaml`
+### 3.7 `release/21-deployment-green.yaml`
 
-跟 stable 的差異：
+規格跟 `blue` **對稱**。差異只有：
 
 | 欄位 | 值 |
 |---|---|
-| `metadata.name` | `pmc-epmmformquerygui-canary` |
-| `labels` / `selector` / template labels 的 `version` | `canary` |
-| `replicas` | **1**（發布期間）／ 0（靜止期間，但只能在排空後才設，見第 8 章） |
-| `volumes[config].configMap.name` | `pmc-epmmformquery-config-canary` |
-| `env` 多一個 | `APP_CANARY_ENABLED: "true"` |
-| `env` 的 `APP_TRACK` | `"canary"` |
+| `metadata.name` | `pmc-epmmformquerygui-green` |
+| `labels` / `selector` / template labels（含 `topologySpreadConstraints`）的 `version` | `green` |
+| `volumes[config].configMap.name` | `pmc-epmmformquery-config-green` |
+| `env` 多一個 | `APP_CANARY_ENABLED: "true"`（pilot 機制） |
+| `env` 的 `APP_TRACK` | `"canary"`（pilot 機制的角色名稱） |
 
-> **canary 永遠只能 1 個 replica。** in-flight 的 OAuth2 `state`、`HttpSession`、
-> authorized-client token 全部在 pod 記憶體裡。2 個 pod 會讓使用者隨機拿到
-> `authorization_request_not_found` 並被踢回 Keycloak。
->
-> 附帶問題：`maxSurge: 1, maxUnavailable: 0` 代表**換 canary image 的那幾十秒會有 2 個 pod**。
-> 這個窗口內的 canary 使用者會被要求重新登入一次。屬於已知代價，寫進第 10 章即可。
+**`replicas` 兩色相等且 ≥ 2**（validate.sh 檢查 [13b]）。任何一色都可能是正式色，所以不是
+正式色的時候也**不縮容**：它是下一次切換的目標，或上一版的 rollback 目標。
+
+in-flight 的 OAuth2 `state`、`HttpSession`、authorized-client token 全部在 pod 記憶體裡，
+2 個 pod 靠的是 3.3 的 `consistentHash`（兩個 subset 都套用）把同一個使用者固定在同一個 pod。
+pod 數量變動（`maxSurge: 1` 的滾動更新、node drain）時仍可能有人被換 pod 而要重新登入。
 
 ### 3.8 `runtime/05-configmap-canary-pilot.yaml`
 
@@ -622,7 +638,7 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: pmc-epmmformquery-canary-pilot   # 不帶版本號：帶了改名單就要重啟 stable
+  name: pmc-epmmformquery-canary-pilot   # 不帶版本號：帶了改名單就要重啟正式色
   namespace: ea-pmc
   labels:
     app: pmc-epmmformquerygui
@@ -637,34 +653,34 @@ data:
 
 ### 3.9 【新增】`base/04-poddisruptionbudget.yaml`
 
-沒有 PDB 時，node drain 可能一次拿掉 stable 的兩個 pod。`minAvailable: 1` 讓 eviction API
-拒絕「驅逐後 stable 可用數會低於 1」的驅逐，同一時間最多只有一個 stable pod 因 drain 而不在。
+沒有 PDB 時，node drain 可能一次拿掉正式色的兩個 pod。`minAvailable: 1` 讓 eviction API
+拒絕「驅逐後可用數會低於 1」的驅逐，同一時間最多只有一個正式色 pod 因 drain 而不在。
 
-- **只保護 stable，canary 不得被任何 PDB 選到。** canary 永遠只有 1 個 pod（3.7）；對它設
-  `minAvailable: 1` 就是官方說的 “requiring zero voluntary evictions”，而
+- **目前只保護正式色 `blue`。** selector 一定要帶 `version`：只寫 `app` 會讓兩色的 pod 共用
+  這一份的 `minAvailable: 1`，可以一次拿光正式色。`green` 目前沒有 PDB —— 兩色對稱
+  是下一個改動，在那之前不要把正式色切到 `green`。
+- **`replicas` 要大於 `minAvailable`。** 改成 1 就是官方說的 “requiring zero voluntary evictions”，而
   “you cannot successfully drain a Node running one of those Pods.”
   （[Specifying a Disruption Budget for your Application](https://kubernetes.io/docs/tasks/run-application/configure-pdb/)）。
-  所以 selector 一定要帶 `version: stable`。
-- **stable 的 `replicas` 要大於 `minAvailable`。** 改成 1 就跟上一條一樣把 drain 卡死。
 - **它擋不住的：** 非自願中斷（node 當機）與 Deployment 的滾動更新 ——
   “workload resources (such as Deployment and StatefulSet) are not limited by PDBs when doing
   rolling upgrades.”（[Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/)）。
   發布期間的可用性靠 3.6 的 `maxUnavailable: 0`。
-- `scripts/validate.sh` 的檢查 [14] 從 `TRACK_A_DEPLOYMENTS` 讀 pod template labels 與 `replicas` 對照前兩條。
+- `scripts/validate.sh` 的檢查 [14] 從 VS 的 `default` 規則推正式色、從 `TRACK_A_DEPLOYMENTS` 讀 pod template
+  labels 與 `replicas` 對照前兩條。
 
 ```yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: pmc-epmmformquerygui-stable-pdb
+  name: pmc-epmmformquerygui-blue-pdb
   namespace: ea-pmc
 spec:
   minAvailable: 1
   selector:
     matchLabels:
       app: pmc-epmmformquerygui
-      version: stable        # 只保護 stable —— canary 只有 1 個 pod，
-                             # 給它 PDB 會擋住 node drain
+      version: blue          # 目前的正式色
 ```
 
 ---
@@ -733,12 +749,15 @@ kubectl apply -f track-a/release/    # ConfigMap(10/11) 一定先於 Deployment(
 `kubectl apply -f <dir>/` 依檔名排序，所以 `10-` `11-` 會先於 `20-` `21-`。
 **不要用 `kubectl apply -f a.yaml -f b.yaml` 手動指定順序** —— 少一個檔就是 `ContainerCreating`。
 
+上面是**空叢集**的順序。叢集裡已經有改名前的 `-stable` / `-canary` 物件時，**不要照這個順序**，
+走 4.4。
+
 ### 4.3 首次上線的驗收
 
 ```bash
 # pod 真的起來了嗎（不是只有探針綠燈 —— 探針目前是假的，見 3.6）
 kubectl -n $NS get pod -l app=pmc-epmmformquerygui -L version
-kubectl -n $NS logs deploy/pmc-epmmformquerygui-stable -c app --tail=50
+kubectl -n $NS logs deploy/pmc-epmmformquerygui-blue -c app --tail=50
 
 # 啟動失敗最常見的三個訊息，對照 3.1：
 #   ConfigDataLocationNotFoundException     → SPRING_CONFIG_LOCATION 路徑錯
@@ -748,15 +767,73 @@ kubectl -n $NS logs deploy/pmc-epmmformquerygui-stable -c app --tail=50
 #                                           → ConfigMap 缺 issuer-uri
 
 # 兩個 subset 都要有 endpoint（沒有就是 503 UH 的來源）
-istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-stable \
-  --cluster "outbound|8080|canary|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
-istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-stable \
-  --cluster "outbound|8080|stable|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
+istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-blue \
+  --cluster "outbound|8080|green|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
+istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-blue \
+  --cluster "outbound|8080|blue|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
 ```
+
+### 4.4 一次性遷移：`-stable` / `-canary` → `-blue` / `-green`
+
+只做一次，只適用於叢集裡已經跑著改名前物件的環境。兩件事決定了順序：
+
+- `kubectl apply` **不會刪除改名前的物件**。新的 `-blue` / `-green` 是另外建立的，舊的會一直跑到有人刪。
+- 直接 `apply -f base/` 會同時拿掉舊 subset、改掉 VS。VS 還指著已經不存在的 subset（或指向的
+  subset 還沒有 pod）的那段時間就是 503。Istio 的
+  [make-before-break](https://istio.io/latest/docs/ops/best-practices/traffic-management/#avoid-503-errors-while-reconfiguring-service-routes)
+  順序是：先加 subset、再改 VS、最後才拿掉舊 subset。
+
+前置：沒有進行中的 pilot（舊 canary 上沒有人）；`blue` 的 image **等於現行 stable 的 image**
+（`green` 也先用同一版）。**已知代價：** session 在 pod 記憶體，使用者從舊 pod 換到 `blue` 時要重新登入一次，
+挑離峰時段做。
+
+```bash
+NS=ea-pmc
+
+# 1. 先建新的 ConfigMap 與 Deployment。此時 DR/VS 還是舊的，新 pod 不屬於任何舊 subset，接不到流量
+kubectl apply -f track-a/release/
+kubectl -n $NS rollout status deploy/pmc-epmmformquerygui-blue
+kubectl -n $NS rollout status deploy/pmc-epmmformquerygui-green
+
+# 2. 套一份【暫時的】DR：base/02 的內容，subsets 多保留舊的兩個。
+#    暫存檔放在 repo 外，內容是 base/02-destinationrule.yaml 的複本再加：
+#      - name: stable
+#        labels: { version: stable }
+#      - name: canary
+#        labels: { version: canary }
+kubectl apply -f /tmp/dr-migration.yaml
+#    等設定推到 gateway 再往下（確認 blue 的 endpoint 出現）
+istioctl -n $NS proxy-config endpoint deploy/<ingress gateway 的 Deployment> \
+  --cluster "outbound|8080|blue|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
+
+# 3. VS 指到 blue（pilot 規則指到 green），並建立新的 PDB
+kubectl apply -f track-a/base/03-virtualservice.yaml
+kubectl apply -f track-a/base/04-poddisruptionbudget.yaml
+
+# 4. 確認正式流量進 blue
+curl -sS -o /dev/null -D - https://myapp.example.com/gui_epmmFormQuery/ | grep -i x-app-track
+#    x-app-track: blue
+
+# 5. 套最終版的 base/（DR 拿掉舊 subset）
+kubectl apply -f track-a/base/
+```
+
+到第 5 步為止，回滾是 `git revert` 後照**同樣的 make-before-break 順序**套回去（舊 Deployment 還在）。
+
+```bash
+# 6. 確認一切正常之後，刪掉改名前的物件。這一步需要有 delete 權限的人（CD 只能 apply），刪了不能復原
+kubectl -n $NS delete deploy pmc-epmmformquerygui-stable pmc-epmmformquerygui-canary
+kubectl -n $NS delete cm pmc-epmmformquery-config-stable pmc-epmmformquery-config-canary
+kubectl -n $NS delete pdb pmc-epmmformquerygui-stable-pdb
+```
+
+舊 PDB 留著不刪的話，舊 Deployment 刪掉後它選不到任何 pod，只是一個會誤導人的空物件。
 
 ---
 
 ## 5. 每次發布
+
+> 以下步驟以 **`blue` ＝ 正式色、`green` ＝ 部署新版的那一色** 撰寫（文中的 stable／canary 指這兩個角色）。
 
 假設線上是 `1.2.3`，要發 `1.3.0`。**所有動作都只是「改 YAML + apply」。**
 
@@ -768,13 +845,13 @@ git checkout -b release/1.3.0
 
 ### 步驟 1【改動】canary 的設定與 image
 
-改 `track-a/release/11-configmap-canary.yaml`：
+改 `track-a/release/11-configmap-green.yaml`：
 把新版需要的設定差異寫進去（多數版本這一步沒有任何改動，直接跳過）。
 
-改 `track-a/release/21-deployment-canary.yaml`：
+改 `track-a/release/21-deployment-green.yaml`：
 
 ```yaml
-  replicas: 1                                          # 0 → 1
+  replicas: 2                                          # 固定，不用改
   ...
         image: your-registry/pmc-epmmformquerygui:1.3.0   # 唯一的版本號
         env:
@@ -787,7 +864,7 @@ git checkout -b release/1.3.0
 ```bash
 ./scripts/sync-config-hash.sh                # 回寫兩個 config-hash annotation
 git diff --stat                              # 應該只有 11-configmap 與 21-deployment
-grep -n '1\.3\.0\|1\.2\.3' track-a/release/21-deployment-canary.yaml
+grep -n '1\.3\.0\|1\.2\.3' track-a/release/21-deployment-green.yaml
 #   → 只能看到一個 1.3.0（image），不能有殘留的 1.2.3
 ```
 
@@ -808,8 +885,8 @@ git commit -am "release: deploy pmc-epmmformquerygui 1.3.0 to canary"
 3. 期間盯著 canary 的 log：
 
 ```bash
-kubectl -n ea-pmc logs -l version=canary -c app --tail=100 -f
-kubectl -n ea-pmc logs -l version=canary -c app | grep 'canary EVICT_TO_STABLE'
+kubectl -n ea-pmc logs -l version=green -c app --tail=100 -f
+kubectl -n ea-pmc logs -l version=green -c app | grep 'canary EVICT_TO_STABLE'
 ```
 
 ### 步驟 4a【改動】簽核通過 → promote
@@ -820,35 +897,34 @@ kubectl -n ea-pmc logs -l version=canary -c app | grep 'canary EVICT_TO_STABLE'
 
 **第 1 個 commit —— promote：**
 
-1. 把 `11-configmap-canary.yaml` 的 `data:` 整段複製進 `10-configmap-stable.yaml`
-2. `20-deployment-stable.yaml` 的 `image` 改成 `1.3.0`
-3. `21-deployment-canary.yaml` 的 `APP_CANARY_ENABLED` 改成 `"false"`，**`replicas` 維持 1**
+1. 把 `11-configmap-green.yaml` 的 `data:` 整段複製進 `10-configmap-blue.yaml`
+2. `20-deployment-blue.yaml` 的 `image` 改成 `1.3.0`
+3. `21-deployment-green.yaml` 的 `APP_CANARY_ENABLED` 改成 `"false"`，**`replicas` 維持 1**
 4. `./scripts/sync-config-hash.sh`
 5. commit → apply
 
 ```bash
 # 確認兩份 ConfigMap 的 data 已經一致
-diff <(yq '.data."application.yml"' track-a/release/10-configmap-stable.yaml) \
-     <(yq '.data."application.yml"' track-a/release/11-configmap-canary.yaml) \
+diff <(yq '.data."application.yml"' track-a/release/10-configmap-blue.yaml) \
+     <(yq '.data."application.yml"' track-a/release/11-configmap-green.yaml) \
   && echo "OK: 兩軌設定一致"
 ```
 
 此刻的狀態：兩軌跑同一版程式、同一份設定。**還握著 cookie 的人不會有任何感覺**，
 而且 `CanaryEvictionFilter` 看到 `enabled=false`，會在他們下一次頁面導航時清 cookie + 302 回 stable。
 
-**第 2 個 commit —— 排空後才縮（隔天，或確認沒人帶 cookie 之後）：**
+**排空確認（隔天，或確認沒人帶 cookie 之後）：** `green` **不縮容** —— 兩色 `replicas` 固定相等且 ≥ 2（3.7）。
 
 ```bash
 # 確認已經排空：canary pod 最近沒有服務任何請求
-kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-canary -c app --since=30m | grep -c 'GET /gui_epmmFormQuery'
+kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-green -c app --since=30m | grep -c 'GET /gui_epmmFormQuery'
 # 0 = 沒人在上面了
 
 # 也可以用 Istio metrics 確認
-# sum(rate(istio_requests_total{destination_version="canary"}[10m]))
+# sum(rate(istio_requests_total{destination_version="green"}[10m]))
 ```
 
-確認為 0（或已過 8 小時的 cookie Max-Age）之後，才把 `21-deployment-canary.yaml`
-的 `replicas` 改回 0 → commit → apply。
+確認為 0（或已過 8 小時的 cookie Max-Age）之後，這一輪發布結束。
 
 ### 步驟 4b【改動】簽核不通過 → 關掉 canary
 
@@ -901,8 +977,8 @@ curl pod 跟 gateway 同身分、會被放行，但一樣不套用 VS 路由）�
 
 ```bash
 # 名單讀到了嗎（兩軌都要看：stable 發 cookie、canary 趕人）
-kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster reloaded'
-kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-canary -c app | grep 'roster reloaded'
+kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster reloaded'
+kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-green -c app | grep 'roster reloaded'
 #   canary pilot roster reloaded: 3 user(s)
 
 # 三種離開 canary 的路徑共用同一個 log prefix，一次抓完
@@ -913,7 +989,7 @@ kubectl -n ea-pmc logs -l app=pmc-epmmformquerygui -c app | grep 'canary EVICT_T
 #     cause=self-service       → 使用者自己按逃生門。【一批同時出現代表有人在逃】
 
 # 主開關的實際值
-kubectl -n ea-pmc get deploy pmc-epmmformquerygui-canary \
+kubectl -n ea-pmc get deploy pmc-epmmformquerygui-green \
   -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="APP_CANARY_ENABLED")].value}'; echo
 ```
 
@@ -923,19 +999,19 @@ kubectl -n ea-pmc get deploy pmc-epmmformquerygui-canary \
 
 ```bash
 # 用 pilot 帳號登入後（actuator 的 env 需要授權），比對關鍵 key
-POD=$(kubectl -n ea-pmc get pod -l version=stable -o name | head -1)
+POD=$(kubectl -n ea-pmc get pod -l version=blue -o name | head -1)
 kubectl -n ea-pmc exec $POD -c app -- sh -c '
   wget -qO- http://localhost:8080/gui_epmmFormQuery/actuator/health; echo'
 
 # 更直接：確認 ConfigMap 真的掛到了，而且是你以為的那一份
-kubectl -n ea-pmc get deploy pmc-epmmformquerygui-stable \
+kubectl -n ea-pmc get deploy pmc-epmmformquerygui-blue \
   -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}'; echo
 kubectl -n ea-pmc exec $POD -c app -- head -5 /app/config/application.yml
 
 # config-hash 有沒有跟 ConfigMap 對上（過期的 hash 不會報錯，只會不重啟）
-kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.application\.yml}' \
+kubectl -n ea-pmc get cm pmc-epmmformquery-config-blue -o jsonpath='{.data.application\.yml}' \
   | sha256sum | cut -c1-8
-kubectl -n ea-pmc get deploy pmc-epmmformquerygui-stable \
+kubectl -n ea-pmc get deploy pmc-epmmformquerygui-blue \
   -o jsonpath='{.spec.template.metadata.annotations.config-hash}'; echo
 #   兩個值必須相同
 ```
@@ -961,7 +1037,7 @@ curl -sS -o /dev/null -D - -H "Cookie: canary=always" "$URL" | grep -i etag
 | 1 | 把測試帳號加進名單 → apply → 等 90 秒 | log 出現 `roster reloaded: N user(s)` |
 | 2 | 用該帳號登入 | 自動多一次跳轉，最後停在首頁 |
 | 3 | F12 → Application → Cookies | 有 `canary=always`，**Path 是 `/gui_epmmFormQuery`** |
-| 4 | F12 → Network → 第一個請求的 Response Headers | `x-app-track: canary` |
+| 4 | F12 → Network → 第一個請求的 Response Headers | `x-app-track: green` |
 | 5 | 確認畫面是**新版** GUI | 不是舊版 |
 | 6 | 開啟一個會打外部 API 的頁面 | 沒有 CORS 錯誤、沒有 CSP 違規（見附錄 A） |
 | 7 | 從名單移除 → apply → 等 90 秒 → 點任一連結 | 自動回 stable，cookie 消失 |
@@ -995,7 +1071,7 @@ curl -sS -o /dev/null -D - -H "Cookie: canary=always" "$URL" | grep -i etag
 確認真的讀到了：
 
 ```bash
-kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster reloaded'
+kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster reloaded'
 ```
 
 > 讀不到檔案 = **空名單**（沒有人進 canary），不是「全部都是」。這是刻意的 fail-safe。
@@ -1004,9 +1080,9 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster 
 
 | 訊號 | 指令 / 查詢 | 正常值 |
 |---|---|---|
-| canary 的錯誤率 | `sum(rate(istio_requests_total{destination_version="canary",response_code=~"5.."}[5m])) / sum(rate(istio_requests_total{destination_version="canary"}[5m]))` | 跟 stable 同數量級 |
-| canary 的流量 | `sum(rate(istio_requests_total{destination_version="canary"}[5m]))` | > 0 才代表真的有人在驗 |
-| **503 UH** | `sum(rate(istio_requests_total{destination_version="canary",response_code="503"}[5m]))` | **必須是 0**。> 0 代表有人被卡在沒有 endpoint 的 subset |
+| canary 的錯誤率 | `sum(rate(istio_requests_total{destination_version="green",response_code=~"5.."}[5m])) / sum(rate(istio_requests_total{destination_version="green"}[5m]))` | 跟 stable 同數量級 |
+| canary 的流量 | `sum(rate(istio_requests_total{destination_version="green"}[5m]))` | > 0 才代表真的有人在驗 |
+| **503 UH** | `sum(rate(istio_requests_total{destination_version="green",response_code="503"}[5m]))` | **必須是 0**。> 0 代表有人被卡在沒有 endpoint 的 subset |
 | 名單大小 | `grep 'roster reloaded'` | 跟你以為的人數一致，**兩軌都要看** |
 | 自助逃生 | `grep 'cause=self-service'` | 零星是正常，**一批同時出現代表有人在逃** |
 
@@ -1019,7 +1095,7 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster 
 | # | 手段 | 生效速度 | 對 cookie 持有者 | 什麼時候用 |
 |---|---|---|---|---|
 | 1 | `APP_CANARY_ENABLED=false` + image 改回 stable 版 | 下一次頁面導航 | **乾淨排空，零 503** | **預設做法** |
-| 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: stable` | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
+| 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue` | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
 | 3 | `replicas: 1 → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不可單獨使用**，只能在確認排空後收尾 |
 
 ### 8.2 為什麼 `replicas: 0` 是 outage 不是不方便
@@ -1029,7 +1105,7 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster 
 
 ```
 手上還有 cookie 的人
-  → VirtualService 規則 1 仍然把他們送進 subset: canary
+  → VirtualService 規則 1 仍然把他們送進 subset: green
   → 沒有 endpoint
   → 503（access log 的 response_flags = UH）
   → 他們永遠打不到 stable，app 端「清 cookie」的邏輯根本沒機會執行
@@ -1039,10 +1115,10 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster 
 正確做法是**讓 canary 變成無害**，而不是讓它消失：
 
 ```
-改 track-a/release/21-deployment-canary.yaml：
+改 track-a/release/21-deployment-green.yaml：
   1. image                 → 改回目前 stable 的版本
   2. volumes[config]       → 已經是固定名稱，不用動
-  3. 11-configmap-canary.yaml 的 data → 複製 stable 那份回來
+  3. 11-configmap-green.yaml 的 data → 複製 stable 那份回來
   4. APP_CANARY_ENABLED    → "false"
   5. replicas              → 【維持 1】
   6. ./scripts/sync-config-hash.sh
@@ -1058,11 +1134,11 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-stable -c app | grep 'roster 
 | 動作 | 為什麼 |
 |---|---|
 | **`kubectl rollout undo`** | 固定名稱的 ConfigMap 是可變的。undo 還原 pod template（含舊的 `config-hash`），但 ConfigMap 內容已經是新的 → pod 用**舊 annotation** 重啟卻掛到**新設定**。沒有錯誤訊息 |
-| **單獨把 canary `replicas` 設成 0** | 見 8.2 |
+| **把新版色的 `replicas` 設成 0** | 見 8.2 |
 | **把 ConfigMap 與 Deployment 拆成兩個 commit** | `git revert` 只還原一半，另一半留在新版 |
 | **手動 `kubectl edit` ConfigMap** | 下次 apply 會把你的改動蓋掉，而且 `config-hash` 不會變 → 不會重啟 → 你以為改了但沒生效 |
 | **刪掉 `optional: true`（pilot 名單那個 volume）** | ConfigMap 打錯名字會讓 **stable** 卡在 `ContainerCreating` → 從「canary 壞掉」升級成「正式環境掛掉」 |
-| **canary 開超過 1 個 replica** | in-flight OAuth2 `state` 在 pod 記憶體，使用者會拿到 `authorization_request_not_found` |
+| **拿掉 DR 的 `consistentHash`（或在某個 subset 覆寫 `loadBalancer`）** | 每色 2 個 pod，in-flight OAuth2 `state` 在 pod 記憶體，使用者會拿到 `authorization_request_not_found` |
 
 ### 8.4 回滾（promote 之後才發現問題）
 
@@ -1072,9 +1148,9 @@ git revert <promote commit>
 git push          # 重跑 pipeline apply
 
 # 驗證 image 與 ConfigMap 一起回去了
-kubectl -n ea-pmc get deploy pmc-epmmformquerygui-stable \
+kubectl -n ea-pmc get deploy pmc-epmmformquerygui-blue \
   -o custom-columns='IMAGE:.spec.template.spec.containers[0].image,HASH:.spec.template.metadata.annotations.config-hash'
-kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.application\.yml}' \
+kubectl -n ea-pmc get cm pmc-epmmformquery-config-blue -o jsonpath='{.data.application\.yml}' \
   | sha256sum | cut -c1-8
 ```
 
@@ -1098,7 +1174,7 @@ kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.app
 | 在名單裡卻進不了 canary | ② | 名單沒讀到 / 用了 `sub` 而不是 `preferred_username` / 使用者沒重新登入 | `grep 'roster reloaded'` |
 | pilot 使用者被踢來踢去 | ② | 兩軌讀到的名單不一致（reload 時間差） | 等 90 秒；仍如此就確認兩個 Deployment 都掛了 `canary-pilot` volume |
 | 剛登入完又被要求登入 | ② | 跨軌切換會重新認證一次；那一刻 Keycloak SSO session 剛好過期 | 重登即可，非故障 |
-| 使用者偶發被登出 | ① | canary 開了 >1 replica，或親和 cookie 沒生效 | `kubectl get deploy -o wide`；檢查 DR 的 `consistentHash` |
+| 使用者偶發被登出 | ① | pod 數量剛變動（滾動更新／drain），或親和 cookie 沒生效 | `kubectl get deploy -o wide`；檢查 DR 的 `consistentHash` |
 | 白畫面 / 404 靜態檔 | ④ | `index.html` 被快取，配到另一軌的 asset | 6.4 的 ETag 比對；確認 `Cache-Control: no-cache` 且**沒有** `Last-Modified` |
 | 功能詭異但不 404 | ④ | 靜默混版（拿到另一軌的 JS） | 硬重整（Ctrl+Shift+R）能好 → 就是快取問題 |
 | Console 出現 CORS 錯誤 | — | 外部服務沒回 `Access-Control-Allow-Origin`，或 preflight 沒過 | 見附錄 A |
@@ -1126,17 +1202,17 @@ kubectl -n ea-pmc get cm pmc-epmmformquery-config-stable -o jsonpath='{.data.app
 | # | 限制 | 影響 | 現況 |
 |---|---|---|---|
 | 1 | **發 cookie 的程式跑在 stable 的每一次登入上** | 「零風險」只成立在路由層，不成立在程式層 | 全段 try/catch，任何例外一律放行。這段程式的品質標準要比業務程式高一級 |
-| 2 | **canary 只能 1 replica** | 換 image 那幾十秒有 2 個 pod，canary 使用者要重登一次 | 已知代價，`maxSurge: 1` 造成 |
+| 2 | **session 在 pod 記憶體** | 滾動更新／drain 讓 pod 數量變動時，部分使用者要重登一次 | 已知代價；靠 DR `consistentHash` 降低（3.3） |
 | 3 | **跨軌切換一定會多一次 Keycloak 往返** | 使用者被切過去時看到一次跳轉 | 設計如此，不是故障 |
 | 4 | **cookie 不是 HttpOnly** | 任何人可以手動種 cookie 進 canary | 刻意的 —— 保留 bookmarklet 當備援。**真正把關的是 `CanaryEvictionFilter`**，非名單使用者一認證就被趕走。不要當成簡化把那個 filter 拿掉 |
 | 5 | **`x-app-track` 只證明 pod，不證明 bytes** | header 對了畫面仍可能是舊的（快取） | 要同時看 ETag，見 6.4 |
 | 6 | **兩軌共用 localStorage / IndexedDB** | canary 寫了新格式 → 使用者切回 stable → 舊版讀到不認識的結構而壞掉。**事後極難聯想**，因為那時 canary 已經下線 | canary 的 storage key 要加版本前綴 |
-| 7 | **Service Worker 會讓整套 cookie 路由失效** | 症狀是畫面一直是舊版但 `x-app-track: canary` | 目前確認沒有註冊 SW。**日後若加 PWA 必須重驗** |
+| 7 | **Service Worker 會讓整套 cookie 路由失效** | 症狀是畫面一直是舊版但 `x-app-track: green` | 目前確認沒有註冊 SW。**日後若加 PWA 必須重驗** |
 | 8 | **外部 API 不在 canary 的涵蓋範圍內** | pilot 使用者拿 canary 的前端打**正式**的外部 API | 見附錄 A |
 | 9 | **探針目前無條件通過** | app 壞掉偵測不到 | 見 3.6，等後端補 permitAll |
 | 10 | **`ExternalPageController` 前綴漂移** | controller 在 `/page/**`，但 permitAll、`accessDeniedPage`、`post-logout-redirect-uri` 都指向 `/gui_epmmFormQuery/page/**` → **登出落地頁與拒絕存取頁 404** | 後端待修 |
 | 11 | **Track B（Argo Rollouts）沒有跟上** | `20-rollout.yaml` 沒有 `APP_TRACK` / `APP_CANARY_ENABLED` / 名單掛載，`10-configmap` 還被截斷 | 自動分流在 Track B 跑不起來。**要嘛補齊，要嘛把 track-b 標成不維護** |
-| 12 | **`README.md` 仍在教 `replicas: 0`；`scripts/canary.sh` 的 `deploy` / `cleanup` 仍假設版本化 ConfigMap** | 照著做就會製造 8.2 的 outage；deploy/cleanup 對不上固定名稱的 `-stable`／`-canary` ConfigMap | 兩者都掛「已被取代」橫幅。canary.sh 的 `promote` / `rollback` / `undo` 已停用（只印原因並 exit 1，validate.sh 檢查 [15]）；`deploy` / `cleanup` 待完整改寫，在那之前不要用 |
+| 12 | **`README.md` 仍在教 `replicas: 0`；`scripts/canary.sh` 的 `deploy` / `cleanup` 仍假設版本化 ConfigMap** | 照著做就會製造 8.2 的 outage；deploy/cleanup 對不上固定名稱的 `-blue`／`-green` ConfigMap | 兩者都掛「已被取代」橫幅。canary.sh 的 `promote` / `rollback` / `undo` 已停用（只印原因並 exit 1，validate.sh 檢查 [15]）；`deploy` / `cleanup` 待完整改寫，在那之前不要用 |
 | 13 | **死掉的設定** | `app.cors.*`（沒有程式讀）、`app.test-endpoints.enabled`（沒有程式讀）、`app.silent-auth.enabled`（沒有程式讀）、`/gui_epmmFormQuery/rs/gui/ping`（permitAll 但沒有 controller） | 出事時會有人去改它們然後往錯方向查 |
 
 ---
@@ -1506,7 +1582,7 @@ spec:
 ```bash
 # 從 jar 的 application.yml 抽出所有葉節點 key，跟 ConfigMap 比對
 BACKEND=~/OneDrive/桌面/dev/spring_oauth2_backend/backend/src/main/resources/application.yml
-CM=track-a/release/10-configmap-stable.yaml
+CM=track-a/release/10-configmap-blue.yaml
 
 diff <(yq -o props '.' "$BACKEND" 2>/dev/null | cut -d= -f1 | sort -u) \
      <(yq '.data."application.yml"' "$CM" | yq -o props '.' | cut -d= -f1 | sort -u)

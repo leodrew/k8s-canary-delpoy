@@ -1,21 +1,28 @@
 # =============================================================================
-# Track A — STABLE Deployment（正式流量都在這裡）
+# Track A — BLUE Deployment
 #
-# 命名固定：名稱永遠是 pmc-epmmformquerygui-stable，不帶版本號。
-# 每次發布只換 image tag，不新增 Deployment。
+# 【顏色不代表新舊】blue 與 green 是兩份規格對稱的 Deployment，哪一色是正式版
+#   只由 VirtualService 決定（目前是 blue），每發布一輪角色對調，名稱不用改
+#   （CANARY-COMPLETE.md 第 2 章、3.6、3.7）。
 #
-# 【重要】pod label 的 version: stable 是 DestinationRule 分 subset 的依據，
+# 命名固定：名稱永遠是 pmc-epmmformquerygui-blue，不帶版本號。
+# 每次發布只換「新版那一色」的 image tag，不新增 Deployment。
+#
+# 【重要】pod label 的 version: blue 是 DestinationRule 分 subset 的依據，
 #         也是 Istio metrics 的 destination_version，不要改動。
 # =============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: pmc-epmmformquerygui-stable
+  name: pmc-epmmformquerygui-blue
   namespace: ea-pmc
   labels:
     app: pmc-epmmformquerygui
-    version: stable
+    version: blue
 spec:
+  # 兩色的 replicas 必須相等而且 ≥ 2：任何一色都可能是正式版，少一顆的那一色一旦
+  # 接手正式流量就是容量減半；只有 1 顆時 node drain 或 pod 重啟就是整色中斷。
+  # validate.sh 檢查 [13b] 比對兩份。
   replicas: 2
   revisionHistoryLimit: 5
   progressDeadlineSeconds: 600
@@ -30,23 +37,23 @@ spec:
   selector:
     matchLabels:
       app: pmc-epmmformquerygui
-      version: stable            # 建立後不可修改
+      version: blue              # 建立後不可修改
 
   template:
     metadata:
       labels:
         app: pmc-epmmformquerygui
-        version: stable          # Service 用 app 選中；DestinationRule 用 version 分 subset
+        version: blue            # Service 用 app 選中；DestinationRule 用 version 分 subset
       annotations:
         # config-hash —— 「改設定會不會觸發滾動更新」的全部機制就是這一行。
         #
         # 值是這份 Deployment 掛的那一份 ConfigMap（volumes[config].configMap.name，
-        # 也就是 pmc-epmmformquery-config-stable）的 data["application.yml"] 的
+        # 也就是 pmc-epmmformquery-config-blue）的 data["application.yml"] 的
         # sha256 前 8 碼，由 scripts/sync-config-hash.sh 計算後回寫 —— 不要手改。
         #
         # 為什麼需要它：這裡原本是 config-version: "1.2.3"，跟著「名字帶版本號」的
         # ConfigMap 走 —— 改設定 = 改名字 = 改到 pod template，apply 自然會滾動更新。
-        # US-008 把名字固定成 ...-config-stable 之後那條因果鏈斷了：改設定內容
+        # US-008 把 ConfigMap 名字固定下來（不帶版本號）之後那條因果鏈斷了：改設定內容
         # 【不會】改到 pod template 的任何欄位，而 kubectl apply 只在 pod template
         # 變了的時候才滾動更新，Spring 又只在啟動時讀一次設定檔：
         #     改 ConfigMap → apply → 沒有任何 pod 重啟 → 新設定沒有生效
@@ -60,7 +67,7 @@ spec:
         # 同理 kubectl rollout undo 會把這個 annotation 還原成舊值，但 ConfigMap 的
         # 內容已經是新的 → pod 用舊 hash 重啟卻掛到新設定，同樣沒有任何錯誤訊息。
         # 所以回滾一律走 git revert（第 8.4 節），undo 是禁止動作（第 8 章）。
-        config-hash: "1d2149da"
+        config-hash: "e7c86f6e"
         # 確保 sidecar 先就緒再啟動 app，避免啟動瞬間的連線失敗
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
@@ -83,7 +90,7 @@ spec:
           labelSelector:
             matchLabels:
               app: pmc-epmmformquerygui
-              version: stable
+              version: blue          # 只在自己這一色之內打散到不同 node
 
       containers:
         - name: app
@@ -135,7 +142,10 @@ spec:
             # 逐項釘住。往那份 ConfigMap 刪 key 之前，先讀那兩節。
             - name: SPRING_CONFIG_LOCATION
               value: "file:/app/config/application.yml"
-            - name: APP_TRACK               # 方便 log 裡分辨自己是哪一軌
+            # 這個值是 app 的 pilot 機制（canary 套件）的角色名稱，不是顏色：
+            # blue 這邊負責依名單發 cookie。改成 "blue" 的話 app 不認得這個角色。
+            # 分辨 log 來自哪一色請看 pod 的 version label。
+            - name: APP_TRACK
               value: "stable"
             - name: POD_NAME
               valueFrom:
@@ -231,8 +241,8 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-            # Canary pilot 名單。stable 也要掛 —— 發 cookie 的那段程式只有
-            # stable pod 跑得到（沒帶 cookie 的請求 100% 進 stable）。
+            # Canary pilot 名單。blue 也要掛 —— blue 是目前的正式色，發 cookie 的
+            # 那段程式跑在它身上（沒帶 cookie 的請求 100% 進 blue）。
             - name: canary-pilot
               mountPath: /app/canary          # 【關鍵】掛目錄，不是 subPath
               readOnly: true                  #   subPath 掛的檔案永遠不會更新
@@ -240,11 +250,11 @@ spec:
       volumes:
         - name: config
           configMap:
-            # 固定名稱、不帶版本號，而且是【stable 專屬】的那一份
-            # （canary 掛的是 ...-config-canary，兩軌不再共用同一份設定）。
+            # 固定名稱、不帶版本號，而且是【blue 專屬】的那一份
+            # （green 掛的是 ...-config-green，兩色不共用同一份設定）。
             #
             # 這裡認的是 ConfigMap 的 metadata.name，不是檔名 —— 對應的檔案是
-            # release/10-configmap-stable.yaml，兩邊必須一字不差。名字對不上時
+            # release/10-configmap-blue.yaml，兩邊必須一字不差。名字對不上時
             # kubelet 不會說「設定錯了」，而是讓 pod 停在 ContainerCreating
             # （FailedMount），而 maxUnavailable: 0 會讓滾動更新就這樣卡住。
             #
@@ -252,13 +262,13 @@ spec:
             # 設定檔沒掛上就啟動，等於用 SPRING_CONFIG_LOCATION 指向一個不存在的
             # 路徑跑正式流量 —— 那是 CrashLoopBackOff，而卡在 ContainerCreating
             # 至少舊 pod 還活著。
-            name: pmc-epmmformquery-config-stable
+            name: pmc-epmmformquery-config-blue
         - name: tmp
           emptyDir: {}
         - name: canary-pilot
           configMap:
             name: pmc-epmmformquery-canary-pilot   # runtime/05-configmap-canary-pilot.yaml
             optional: true                  # 【關鍵】ConfigMap 不存在也不能卡住 pod。
-                                            #   少了這行，名字打錯就會讓 stable 卡在
-                                            #   ContainerCreating —— 從「canary 功能壞掉」
+                                            #   少了這行，名字打錯就會讓正式色卡在
+                                            #   ContainerCreating —— 從「pilot 功能壞掉」
                                             #   升級成「正式環境掛掉」。

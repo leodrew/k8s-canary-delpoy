@@ -107,7 +107,7 @@ echo
 # canary-manual/track-a 與 track-b 底下每一個 *.yaml 都必須能被 js-yaml 解析。
 #
 # 這裡用 find 動態列出檔案、而不是寫死清單，是為了讓之後新增的 manifest
-# （例如 US-008 會加出來的 11-configmap-canary.yaml）自動被納入檢查，
+# （例如 US-008 會加出來的 11-configmap-green.yaml）自動被納入檢查，
 # 不需要有人記得回來更新這支腳本。
 #
 # js-yaml CLI 本身支援多文件（--- 分隔）的 YAML，track-b/base 底下有幾個
@@ -150,13 +150,13 @@ done < <(find canary-manual/track-a canary-manual/track-b -type f -name '*.yaml'
 #   值改了就要連這裡一起改，這是刻意的：這份 ConfigMap 是環境設定的唯一真相。
 echo "== [2] ConfigMap 必備 key（附錄 C.1：漏掉 pod 起不來）=="
 
-# track-a 的 ConfigMap（US-008 之後是 -stable / -canary 兩份）。
+# track-a 的 ConfigMap（US-008 之後是 -blue / -green 兩份）。
 # 底下每一項 key 檢查都對這個陣列裡的【每一份】各跑一次 —— 拆檔案時只要把新檔名
 # 加進來，附錄 C 的所有 key 檢查就自動涵蓋兩份，不需要把檢查複製貼上一遍。
 # 反過來說：忘記加，就是無聲地少檢查一整份 ConfigMap。
 TRACK_A_CONFIGMAPS=(
-  "canary-manual/track-a/release/10-configmap-stable.yaml"
-  "canary-manual/track-a/release/11-configmap-canary.yaml"
+  "canary-manual/track-a/release/10-configmap-blue.yaml"
+  "canary-manual/track-a/release/11-configmap-green.yaml"
 )
 
 # 共用的斷言腳本。用法：
@@ -402,7 +402,7 @@ assert_cm_key "app.canary.leave-path" "/gui_epmmFormQuery/canary/leave"
 #   preferred_username 是一個「存在而且有值」的合法設定，只是值是錯的。
 echo "== [4] user-name-attribute 必須是 sub（兩個 track）=="
 
-# 涵蓋兩個 track 的清單 —— US-008 之後是三份：track-a 的 -stable / -canary
+# 涵蓋兩個 track 的清單 —— US-008 之後是三份：track-a 的 -blue / -green
 # 加上 track-b 那一份。刻意不跟 TRACK_A_CONFIGMAPS 合併：那個陣列的語意是
 # 「track-a 必須完整的那幾份 ConfigMap」，把 track-b 塞進去會讓附錄 C 的每一項
 # key 檢查都跑到 track-b 上，而 track-b 這次沒有被補齊，會噴出一整排假失敗。
@@ -410,16 +410,16 @@ echo "== [4] user-name-attribute 必須是 sub（兩個 track）=="
 # 附錄 C 的 key 檢查，漏掉這個陣列則會少掉「不得寫回 preferred_username」和
 # 「死設定不得復活」—— 兩種都是無聲地少檢查一整份檔案。
 BOTH_TRACK_CONFIGMAPS=(
-  "canary-manual/track-a/release/10-configmap-stable.yaml"
-  "canary-manual/track-a/release/11-configmap-canary.yaml"
+  "canary-manual/track-a/release/10-configmap-blue.yaml"
+  "canary-manual/track-a/release/11-configmap-green.yaml"
   "canary-manual/track-b/release/10-configmap-1.2.3.yaml"
 )
 
 # 檢查名稱要帶上 track，不能只用 basename。US-008 把 track-a 那份改名成
-# 10-configmap-stable.yaml 之後檔名不再撞（track-b 那份還叫 10-configmap-1.2.3.yaml），
+# 10-configmap-blue.yaml 之後檔名不再撞（track-b 那份還叫 10-configmap-1.2.3.yaml），
 # 但「哪一軌」仍然是讀 FAIL 訊息時第一個要知道的事，而且 track-b 哪天照附錄 C
 # 補齊、跟著改名成 -stable 的話就又撞回去了。這個 helper 把 track 名字帶出來：
-#   canary-manual/track-a/release/10-configmap-stable.yaml → track-a/10-configmap-stable.yaml
+#   canary-manual/track-a/release/10-configmap-blue.yaml → track-a/10-configmap-blue.yaml
 cm_label() {
   printf '%s/%s' "$(basename "$(dirname "$(dirname "$1")")")" "$(basename "$1")"
 }
@@ -580,8 +580,8 @@ echo "== [6] 設定載入路徑：SPRING_CONFIG_LOCATION 對上 mount 點 =="
 # 這兩個檔名彼此不同，所以這一組可以直接用 basename 當檢查名稱，
 # 不需要像 ConfigMap 那樣走 cm_label（那兩份的檔名一模一樣）。
 TRACK_A_DEPLOYMENTS=(
-  "canary-manual/track-a/release/20-deployment-stable.yaml"
-  "canary-manual/track-a/release/21-deployment-canary.yaml"
+  "canary-manual/track-a/release/20-deployment-blue.yaml"
+  "canary-manual/track-a/release/21-deployment-green.yaml"
 )
 
 # 期望值寫死在腳本裡、不從 argv 傳，理由跟檢查 [4] 一樣：這一段要比對的東西不只
@@ -736,7 +736,7 @@ done < <(find canary-manual -type f -name '*.yaml' | sort)
 #   這個值。所以底下是先從 Deployment 讀出它自己掛的是哪一份 ConfigMap（走 config
 #   volume 的 configMap.name，再用 metadata.name 去 TRACK_A_CONFIGMAPS 裡找），
 #   從那份 ConfigMap 讀出 base-path，推出探針路徑應該長什麼樣，再跟實際的比。
-#   任何一邊被單獨改動都會 FAIL。US-008 把 ConfigMap 拆成 -stable / -canary 之後，
+#   任何一邊被單獨改動都會 FAIL。US-008 把 ConfigMap 拆成 -blue / -green 之後，
 #   這段程式會自動各自對到自己那一軌，不需要修改。
 #
 # 刻意不涵蓋 track-b：
@@ -873,7 +873,7 @@ for dep in "${TRACK_A_DEPLOYMENTS[@]}"; do
 done
 
 # =============================================================================
-# 檢查 8：ConfigMap 拆成 -stable / -canary 之後的四件事
+# 檢查 8：ConfigMap 拆成 -blue / -green 之後的四件事
 # =============================================================================
 # 為什麼要有這一項：
 #   US-008 把「一份共用、名稱帶版本號、immutable」的 ConfigMap 換成「每軌一份、
@@ -891,13 +891,13 @@ done
 #     3. 兩份的 data 開始漂移。拆檔案這個動作本身不該引進任何設定差異；
 #        允許分歧的 key 只有 3.5.1 那幾個，而且必須是刻意的動作。
 #     4. Deployment 掛到【別軌】的那一份。這是四個裡最安靜的一個：pod 正常起來、
-#        探針正常綠燈，只是讀著另一軌的設定 —— 症狀是「改了 canary 的設定卻沒有
+#        探針正常綠燈，只是讀著另一軌的設定 —— 症狀是「改了新版色的設定卻沒有
 #        生效」，而拆成兩份的意義整個消失。
 #
 # 為什麼第 4 項用推導而不是各自釘一個常數：
 #   Deployment 引用的是 ConfigMap 的 metadata.name（不是檔名），而「該掛哪一份」
 #   由這份 Deployment 自己的 version label 決定。所以底下的做法是：從 Deployment
-#   讀出 version（stable / canary）→ 推出它該掛哪一軌 → 用 configMap.name 去
+#   讀出 version（blue / green）→ 推出它該掛哪一軌 → 用 configMap.name 去
 #   TRACK_A_CONFIGMAPS 建的索引裡查 → 比對那份 ConfigMap 的 labels.track。
 #   任何一邊被單獨改動都會 FAIL，跟檢查 [6]（env ↔ mountPath）和檢查 [7]
 #   （探針 ↔ base-path）是同一個手法。查不到名字時【必須 FAIL】而不是 skip ——
@@ -915,7 +915,7 @@ done
 # --- 8b. 結構：沒有 immutable、名稱不帶版本號、track label 對得上名稱 --------
 CONFIGMAP_SPLIT_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
-const [file] = process.argv.slice(1);
+const [file, ...depFiles] = process.argv.slice(1);
 const cm = y.load(fs.readFileSync(file, "utf8"));
 if (!cm || cm.kind !== "ConfigMap" || !cm.metadata) {
   console.error(file + ": 這不是一份 ConfigMap");
@@ -946,7 +946,7 @@ if (/[0-9]+\.[0-9]+\.[0-9]+/.test(name)) {
   console.error("  pod template 的 annotation），漏改一處就是【新版程式配到舊版設定】，");
   console.error("  而那件事不會報錯。而且版本化命名跟 cleanup 互咬：只留 3 份舊 ConfigMap，");
   console.error("  回滾深度超過 3 版時那一份已經被刪掉 → pod 卡在 ContainerCreating。");
-  console.error("  正確的名稱是 pmc-epmmformquery-config-stable / -canary。見第 2 章與 3.5。");
+  console.error("  正確的名稱是 pmc-epmmformquery-config-blue / -green。見第 2 章與 3.5。");
   failed = true;
 }
 
@@ -954,13 +954,26 @@ const labels = cm.metadata.labels || {};
 if ("config-version" in labels) {
   console.error(file + ": labels 裡又出現 config-version（" + JSON.stringify(labels["config-version"]) + "）。");
   console.error("  名稱都不帶版本號了，label 還帶著只會讓人以為版本化那一套還在。");
-  console.error("  這裡要的維度是 track（kubectl get cm -l track=canary）。見 3.5.1。");
+  console.error("  這裡要的維度是 track（kubectl get cm -l track=green）。見 3.5.1。");
   failed = true;
 }
 const track = labels.track;
-if (track !== "stable" && track !== "canary") {
-  console.error(file + ": labels.track 必須是 stable 或 canary，實際是 " + JSON.stringify(track));
-  console.error("  這是「這份設定屬於哪一軌」的唯一標記，而 Deployment 有沒有掛對，");
+// 合法的顏色不寫死：就是兩份 Deployment pod template 的 version label。
+const colors = [];
+for (const f of depFiles) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    const l = d.kind === "Deployment" && d.spec && d.spec.template && d.spec.template.metadata
+      && d.spec.template.metadata.labels;
+    if (l && l.version) colors.push(l.version);
+  }
+}
+if (colors.length === 0) {
+  console.error("從 TRACK_A_DEPLOYMENTS 讀不到任何 pod template version label，labels.track 無從對照。");
+  process.exit(1);
+}
+if (!colors.includes(track)) {
+  console.error(file + ": labels.track 必須是某一份 Deployment 的 version label（" + colors.join("／") + "），實際是 " + JSON.stringify(track));
+  console.error("  這是「這份設定屬於哪一色」的唯一標記，而 Deployment 有沒有掛對，");
   console.error("  底下 8d 就是拿它來比對的。");
   failed = true;
 } else if (!name.endsWith("-config-" + track)) {
@@ -975,18 +988,17 @@ process.exit(failed ? 1 : 0);
 '
 
 for cm in "${TRACK_A_CONFIGMAPS[@]}"; do
-  check "cm-split-shape $(cm_label "$cm")" node -e "$CONFIGMAP_SPLIT_SCRIPT" "$cm"
+  check "cm-split-shape $(cm_label "$cm")" node -e "$CONFIGMAP_SPLIT_SCRIPT" "$cm" "${TRACK_A_DEPLOYMENTS[@]}"
 done
 
 # --- 8c. 兩份的 data["application.yml"] 必須逐字相同 -------------------------
-# 拆檔案本身不該引進任何設定差異：引進了的話，之後 canary 行為跟 stable 不一樣時
-# 會同時有兩個嫌疑犯（拆檔案、改設定），而 canary 的問題本來就比較難重現 ——
-# 只有 pilot 使用者打得到，重現一次的成本高得多。
+# 拆檔案本身不該引進任何設定差異：引進了的話，之後新版色行為跟正式色不一樣時
+# 會同時有兩個嫌疑犯（拆檔案、改設定），而新版色的問題本來就比較難重現。
 #
-# 這條斷言【預期會有壽命】：canary 遲早要分歧（3.5.1 允許 csp-policy、
+# 這條斷言【預期會有壽命】：兩色遲早要分歧（3.5.1 允許 csp-policy、
 # downstream/third-party base-url、logging.level 不同）。那一天要做的是把它改成
 # 「只有那幾個 key 可以不同」，不是整段刪掉 —— 刪掉之後兩份會開始無聲漂移，
-# 而 promote（把 canary 的 data 整段複製進 stable）會把不該帶過去的東西一起帶過去。
+# 下一輪角色對調時整段複製 data 會把不該帶過去的東西一起帶過去。
 CONFIGMAP_IDENTICAL_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
 const files = process.argv.slice(1);
@@ -1011,14 +1023,14 @@ console.error("  " + files[1]);
 console.error("  第一個不同的地方在第 " + (i + 1) + " 行：");
 console.error("    A: " + JSON.stringify(la[i] === undefined ? null : la[i]));
 console.error("    B: " + JSON.stringify(lb[i] === undefined ? null : lb[i]));
-console.error("  拆檔案本身不該引進設定差異。如果這是【刻意】要讓 canary 分歧：");
+console.error("  拆檔案本身不該引進設定差異。如果這是【刻意】要讓兩色分歧：");
 console.error("    可以分歧的 key 只有 app.security.csp-policy、app.downstream.base-url、");
 console.error("    app.third-party.base-url、logging.level.*（CANARY-COMPLETE.md 3.5.1），");
 console.error("    而且要把這條斷言改成「只有那幾個 key 可以不同」，不要整段刪掉。");
 process.exit(1);
 '
 
-check "cm-data-identical stable==canary" \
+check "cm-data-identical blue==green" \
   node -e "$CONFIGMAP_IDENTICAL_SCRIPT" "${TRACK_A_CONFIGMAPS[@]}"
 
 # --- 8d. 每一份 Deployment 要掛【自己那一軌】的 ConfigMap --------------------
@@ -1058,8 +1070,8 @@ if (!dep) {
 const tmplLabels = (dep.spec && dep.spec.template && dep.spec.template.metadata &&
   dep.spec.template.metadata.labels) || {};
 const track = tmplLabels.version;
-if (track !== "stable" && track !== "canary") {
-  console.error(file + ": pod template 的 version label 不是 stable/canary（" + JSON.stringify(track) + "）");
+if (typeof track !== "string" || !track) {
+  console.error(file + ": pod template 沒有 version label（" + JSON.stringify(track) + "）");
   console.error("  那個 label 是 DestinationRule 分 subset 的依據，也是這裡推導「該掛哪一份");
   console.error("  ConfigMap」的來源。推導不出來就不能放行 —— 跳過等於這個檢查消失。");
   process.exit(1);
@@ -1085,7 +1097,7 @@ if (entry.track !== track) {
   console.error("  掛的是 " + cmName + "（" + entry.file + "）");
   console.error("  應該掛 labels.track = " + track + " 的那一份。");
   console.error("  這個錯【不會有任何錯誤訊息】：pod 正常起來、探針正常綠燈，只是讀著另一軌");
-  console.error("  的設定 —— 症狀是「改了 canary 的 CSP / downstream base-url 卻沒有生效」，");
+  console.error("  的設定 —— 症狀是「改了這一色的 CSP / downstream base-url 卻沒有生效」，");
   console.error("  而拆成兩份 ConfigMap 的意義整個消失。見 CANARY-COMPLETE.md 2.1 / 3.5.1。");
   process.exit(1);
 }
@@ -1657,11 +1669,11 @@ done
 #        "503" 之類的值會靜靜通過。
 #     2. pilot 規則沒有路徑條件，或路徑條件跟 cookie 被拆成兩個 match 物件
 #        （OR 而不是 AND）。前者讓握有 cookie 的人在同 host 的任何 app 上都被送進
-#        這支 app 的 canary（跨 app 劫持）；後者更糟，等於把打到這支 app 的
-#        正式流量整包送進 canary。
-#     3. primary 規則裡又長回 canary destination。headers.response.set 是
-#        route 層級的，canary 回來的東西也會被貼上 x-app-track: stable ——
-#        一放量，SOP 唯一的驗證訊號就開始說謊。
+#        這支 app 的新版色（跨 app 劫持）；後者更糟，等於把打到這支 app 的
+#        正式流量整包送進新版色。
+#     3. 顏色指錯（aspect colors）。正式色＝default 規則的 subset：primary 要只有
+#        正式色一個 destination、pilot-run 要指到另一色、x-app-track 的值要等於
+#        該規則的 subset —— 錯了的話驗收的唯一訊號會說謊。
 #     4. gateways 加回 mesh。使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh；
 #        內部呼叫改由 US-108 的 AuthorizationPolicy 擋在門外（403；跟 gateway 同用
 #        SA default 的 ea-pmc pod 除外，見 06 檔頭）。只把 mesh 加回來、不改 AP，
@@ -1671,13 +1683,13 @@ done
 #
 # 為什麼 pilot 的 uri.prefix 不寫死 /gui_epmmFormQuery：
 #   它跟 ConfigMap 的 app.context-prefix 是一組綁定的值 —— app 換了前綴，
-#   pilot 規則就再也比對不到任何請求，pilot 使用者靜靜地全部掉回 stable。
+#   pilot 規則就再也比對不到任何請求，pilot 使用者靜靜地全部掉回正式色。
 #   所以從 TRACK_A_CONFIGMAPS 每一份讀出 context-prefix 來比；讀不到就 FAIL，
 #   不 skip（跳過等於改個 key 名字就能讓這項檢查消失）。
 #
 # 規則用 name 找（pilot-run / primary / default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
-echo "== [12] VirtualService：retry 不含 5xx、pilot 限路徑、primary 無 canary、不綁 mesh =="
+echo "== [12] VirtualService：retry 不含 5xx、pilot 限路徑、primary 只有正式色、不綁 mesh =="
 
 TRACK_A_VS="canary-manual/track-a/base/03-virtualservice.yaml"
 
@@ -1768,7 +1780,7 @@ if (aspect === "pilot-prefix") {
   const pilot = rule("pilot-run");
   const matches = Array.isArray(pilot.match) ? pilot.match : [];
   if (matches.length === 0) {
-    console.error(vsFile + ": pilot-run 沒有任何 match —— 那等於所有請求都進 canary。");
+    console.error(vsFile + ": pilot-run 沒有任何 match —— 那等於所有請求都進新版那一色。");
     process.exit(1);
   }
   let failed = false;
@@ -1779,38 +1791,67 @@ if (aspect === "pilot-prefix") {
     if (!cookie) {
       console.error(where + " 沒有 cookie 條件。");
       console.error("  match 陣列的每一項之間是 OR：只要有一項沒有 cookie，打到那個路徑的");
-      console.error("  正式流量就全部進 canary。cookie 與 uri 必須寫在同一個 match 物件裡（AND）。");
+      console.error("  正式流量就全部進新版那一色。cookie 與 uri 必須寫在同一個 match 物件裡（AND）。");
       failed = true;
     }
     if (prefix === undefined) {
       console.error(where + " 沒有 uri.prefix 條件。");
       console.error("  握有 canary=always cookie 的人，在同 host 的【任何路徑】上都會被送進這支 app");
-      console.error("  的 canary（跨 app 劫持）。見 CANARY-COMPLETE.md 3.4。");
+      console.error("  的新版那一色（跨 app 劫持）。見 CANARY-COMPLETE.md 3.4。");
       failed = true;
     } else if (prefix !== want) {
       console.error(where + " 的 uri.prefix 跟 ConfigMap 的 app.context-prefix 對不上");
       console.error("  期望: " + want + "（推自 " + [...prefixes.keys()].join("、") + "）");
       console.error("  實際: " + prefix);
-      console.error("  對不上時 pilot 規則比對不到任何請求，pilot 使用者靜靜地全部掉回 stable。");
+      console.error("  對不上時 pilot 規則比對不到任何請求，pilot 使用者靜靜地全部掉回正式色。");
       failed = true;
     }
   });
   process.exit(failed ? 1 : 0);
 }
 
-if (aspect === "primary-stable-only") {
-  const primary = rule("primary");
-  const dests = (primary.route || []).map(r => r && r.destination).filter(Boolean);
-  const subsets = dests.map(d => d.subset);
-  if (subsets.length !== 1 || subsets[0] !== "stable") {
-    console.error(vsFile + ": primary 規則的 destination subset 應該只有 stable 一個");
-    console.error("  實際: [" + subsets.join(", ") + "]");
-    console.error("  headers.response.set 是 route 層級的：canary 回來的東西也會被貼上");
-    console.error("  x-app-track: stable，一放量 SOP 唯一的驗證訊號就開始說謊。");
-    console.error("  正式流量的 canary 權重永遠是 0 —— 所以根本不放 canary destination。見 3.4。");
+if (aspect === "colors") {
+  // 正式色不寫死：default（catch-all）規則指到哪一色，哪一色就是正式色。
+  const subsetsOf = n => (rule(n).route || []).map(r => r && r.destination && r.destination.subset);
+  const def = subsetsOf("default");
+  if (def.length !== 1 || !def[0]) {
+    console.error(vsFile + ": default 規則要剛好一個帶 subset 的 destination（正式色由它決定），實際: " + JSON.stringify(def));
     process.exit(1);
   }
-  process.exit(0);
+  const official = def[0];
+  let failed = false;
+  const primary = subsetsOf("primary");
+  if (primary.length !== 1 || primary[0] !== official) {
+    console.error(vsFile + ": primary 規則的 destination subset 應該只有正式色 " + official + "（推自 default 規則）");
+    console.error("  實際: " + JSON.stringify(primary));
+    console.error("  規則層級的 headers.response.set 套用到整條 route：多放一個 destination，它回來的東西");
+    console.error("  也會被貼上同一個 x-app-track，驗證訊號就開始說謊。見 3.4。");
+    failed = true;
+  }
+  const pilot = subsetsOf("pilot-run");
+  if (pilot.length !== 1 || !pilot[0] || pilot[0] === official) {
+    console.error(vsFile + ": pilot-run 規則要剛好指到【另一色】（不是正式色 " + official + "），實際: " + JSON.stringify(pilot));
+    console.error("  指到正式色的話 pilot 使用者驗到的是舊版，而且畫面看起來一切正常。");
+    failed = true;
+  }
+  // x-app-track 是驗收唯一看得到的證據，值要等於那條規則真正送去的 subset
+  for (const h of http) {
+    const v = h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"];
+    if (v === undefined) continue;
+    const to = (h.route || []).map(r => r && r.destination && r.destination.subset);
+    if (to.length !== 1 || to[0] !== v) {
+      console.error(vsFile + ": 規則 " + h.name + " 的 x-app-track = " + JSON.stringify(v) + "，但它送去的是 " + JSON.stringify(to));
+      failed = true;
+    }
+  }
+  for (const n of ["pilot-run", "primary"]) {
+    const h = rule(n);
+    if (!(h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"])) {
+      console.error(vsFile + ": 規則 " + n + " 沒有 response header x-app-track —— 看不出請求落在哪一色。");
+      failed = true;
+    }
+  }
+  process.exit(failed ? 1 : 0);
 }
 
 if (aspect === "default-timeout") {
@@ -1877,7 +1918,7 @@ console.error("VS_SCRIPT: 不認得的 aspect " + aspect);
 process.exit(2);
 '
 
-for aspect in retry pilot-prefix primary-stable-only default-timeout no-mesh; do
+for aspect in retry pilot-prefix colors default-timeout no-mesh; do
   check "virtualservice $aspect" \
     node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
 done
@@ -1910,9 +1951,9 @@ done
 #     用到；真的要用時先擴充 toSeconds，不要讓它被當成 0 或被略過。
 #   DR（protobuf Duration）：<整數><s|m|h>。
 #
-# 除了 spec.trafficPolicy，也檢查每個 subset 自己的 trafficPolicy —— canary subset
-#   有一段註解掉的 httpCookie，解開時從舊版複製回 JSESSIONID 是最可能的復活路徑。
-#   spec.trafficPolicy 那一份必須存在：拿掉它等於沒有親和，stable 的兩個 pod
+# 除了 spec.trafficPolicy，也檢查每個 subset 自己的 trafficPolicy —— 有人替某一色
+#   單獨加 httpCookie 時，從舊版複製回 JSESSIONID 是最可能的復活路徑。
+#   spec.trafficPolicy 那一份必須存在：拿掉它等於沒有親和，同一色的兩個 pod
 #   之間每個請求都可能換 pod。
 echo "== [13] DestinationRule：affinity cookie 不撞 session cookie、ttl ≥ session timeout =="
 
@@ -1936,7 +1977,7 @@ const cookies = [];
 const top = cookieOf(dr.spec.trafficPolicy);
 if (!top) {
   console.error(drFile + ": spec.trafficPolicy.loadBalancer.consistentHash.httpCookie 不存在");
-  console.error("  沒有親和 cookie，stable 的兩個 pod 之間每個請求都可能換 pod，");
+  console.error("  沒有親和 cookie，同一色的兩個 pod 之間每個請求都可能換 pod，");
   console.error("  in-memory session 會跟著掉。見 CANARY-COMPLETE.md 3.3。");
   process.exit(1);
 }
@@ -2088,182 +2129,218 @@ for aspect in cookie-name ttl; do
 done
 
 # =============================================================================
-# 檢查 14：PodDisruptionBudget 只保護 stable，而且 drain 得動（US-106，CANARY-COMPLETE.md 3.9）
+# [13b] blue / green 兩色對稱（US-110，CANARY-COMPLETE.md 第 2 章、3.3、3.7）
+#
+# 這個檢查在防什麼：
+#   replicas  任何一色都可能是正式色。某一色被縮成 1（或兩色不相等）在它閒置時
+#             完全沒有症狀，等 VS 把正式流量切過去才發現容量減半／整色單點。
+#   colors    「顏色」綁在四個地方：Deployment 的名稱、metadata label、selector、
+#             pod template 的 version label，以及 DR 的 subset 名稱與 labels。DR 的
+#             subset 對不上任何 pod → 空 subset → 503 UH；多一個沒有 pod 的 subset
+#             （例如改名前的 canary 復活）則是任何人把 VS 指過去就 503。
+# 顏色集合不寫死，從 TRACK_A_DEPLOYMENTS 讀；讀不到就 FAIL。
+echo "== [13b] blue / green 兩色對稱：replicas 相等且 >= 2、DR subset 等於 version label 集合 =="
+
+COLOR_SYMMETRY_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [drFile, aspect, ...depFiles] = process.argv.slice(1);
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+const deps = [];
+for (const f of depFiles) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    if (d.kind === "Deployment") deps.push({ f, d });
+  }
+}
+if (deps.length !== 2) {
+  console.error("TRACK_A_DEPLOYMENTS 裡有 " + deps.length + " 個 Deployment，應該剛好 2 個（兩色各一）。");
+  process.exit(1);
+}
+const colorOf = x => {
+  const l = x.d.spec && x.d.spec.template && x.d.spec.template.metadata && x.d.spec.template.metadata.labels;
+  return l && l.version;
+};
+
+if (aspect === "replicas") {
+  for (const x of deps) {
+    const r = x.d.spec && x.d.spec.replicas;
+    if (!Number.isInteger(r) || r < 2) {
+      fail(x.f + ": spec.replicas = " + JSON.stringify(r) + "，兩色都要明寫整數且 >= 2。",
+        "  任何一色都可能是正式色：0 或 1 的那一色一旦接手正式流量就是中斷或單點（3.7）。");
+    }
+  }
+  const [a, b] = deps;
+  if (!failed && a.d.spec.replicas !== b.d.spec.replicas) {
+    fail("兩色的 replicas 不相等：" + a.f + " = " + a.d.spec.replicas + "，" + b.f + " = " + b.d.spec.replicas,
+      "  兩份規格要對稱；切換時不應該同時改容量（3.7）。");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "colors") {
+  for (const x of deps) {
+    const v = colorOf(x);
+    if (typeof v !== "string" || !v) { fail(x.f + ": pod template 沒有 version label，推不出它是哪一色。"); continue; }
+    const name = x.d.metadata && x.d.metadata.name;
+    if (typeof name !== "string" || !name.endsWith("-" + v)) {
+      fail(x.f + ": metadata.name = " + JSON.stringify(name) + " 沒有以 -" + v + "（pod template version label）結尾。");
+    }
+    const top = x.d.metadata && x.d.metadata.labels && x.d.metadata.labels.version;
+    const sel = x.d.spec.selector && x.d.spec.selector.matchLabels && x.d.spec.selector.matchLabels.version;
+    if (top !== v || sel !== v) {
+      fail(x.f + ": version label 三處不一致：metadata " + JSON.stringify(top) + "、selector "
+        + JSON.stringify(sel) + "、pod template " + JSON.stringify(v));
+    }
+    for (const t of x.d.spec.template.spec.topologySpreadConstraints || []) {
+      const tv = t.labelSelector && t.labelSelector.matchLabels && t.labelSelector.matchLabels.version;
+      if (tv !== undefined && tv !== v) {
+        fail(x.f + ": topologySpreadConstraints 選的是 version " + JSON.stringify(tv) + "，不是自己的 " + v);
+      }
+    }
+  }
+  if (failed) process.exit(1);
+  const colors = deps.map(colorOf).sort();
+  if (colors[0] === colors[1]) fail("兩份 Deployment 的 version label 相同（" + colors[0] + "）。");
+  const dr = y.loadAll(fs.readFileSync(drFile, "utf8")).filter(Boolean).find(d => d.kind === "DestinationRule");
+  const subsets = (dr && dr.spec && dr.spec.subsets) || [];
+  const names = subsets.map(s => s && s.name).sort();
+  if (JSON.stringify(names) !== JSON.stringify(colors)) {
+    fail(drFile + ": subset 名稱集合 " + JSON.stringify(names) + " 不等於兩份 Deployment 的 version label 集合 " + JSON.stringify(colors),
+      "  沒有對應 pod 的 subset 是空的 → VS 指過去就 503 UH；少一個 subset 則那一色接不到流量。");
+  }
+  for (const s of subsets) {
+    const v = s && s.labels && s.labels.version;
+    if (v !== (s && s.name)) {
+      fail(drFile + ": subset " + JSON.stringify(s && s.name) + " 的 labels.version = " + JSON.stringify(v) + "，要跟 subset 名稱相同。",
+        "  名稱是 blue、選到 green 的 pod：VS 以為切到某一色，實際流量去了另一色。");
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("COLOR_SYMMETRY_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in replicas colors; do
+  check "blue-green symmetry $aspect" \
+    node -e "$COLOR_SYMMETRY_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
+done
+
 # =============================================================================
-# 這個檢查在防什麼：PDB 的三種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
-#   (a) selector 選不到 stable（stable 的 pod template labels 改了、selector 沒跟著改）
-#       → PDB 靜靜失效，drain 一次拿光兩個 stable pod，正式流量 503。
-#   (b) selector 選到 canary（拿掉 version、或寫成空的 {}）→ canary 只有 1 個 pod，
-#       被 minAvailable: 1 保護就是「零次自願驅逐」，跑著 canary 的 node 永遠 drain 不完。
-#       FR-5：canary 不得被任何 PDB 選到，所以 track-a 裡每一份 PDB 都要檢查。
-#   (c) minAvailable ≥ stable 的 replicas（例如 replicas 改成 1）→ stable 也變成
-#       零次自願驅逐，同樣卡死 drain。
-# 期望值全部從 TRACK_A_DEPLOYMENTS 讀（哪一份是 stable／canary 看 pod template 的
-# version label，不看檔名），不寫死 labels 或 replicas。讀不到就 FAIL，不 skip。
-echo "== [14] PodDisruptionBudget：只選 stable、不選 canary、minAvailable < stable replicas =="
+# 檢查 14：PodDisruptionBudget 保護正式色，而且 drain 得動（US-106／US-110，CANARY-COMPLETE.md 3.9）
+# =============================================================================
+# 這個檢查在防什麼：PDB 的幾種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
+#   (a) selector 選不到正式色（pod template labels 改了、selector 沒跟著改，或 VS 把
+#       正式色切走了）→ PDB 靜靜失效，drain 一次拿光正式色的兩個 pod，503。
+#   (b) selector 連另一色也選到（拿掉 version、或寫成空的 {}）→ 兩色共用同一個
+#       minAvailable，可以一次拿光正式色。
+#   (c) minAvailable >= 正式色的 replicas → 零次自願驅逐，drain 卡死。
+# 期望值全部用推的：正式色＝VS 的 default 規則指到的 subset；哪一份 Deployment 是
+# 那一色看 pod template 的 version label。讀不到就 FAIL，不 skip。
+echo "== [14] PodDisruptionBudget：只選正式色、不選另一色、minAvailable < replicas =="
 
 TRACK_A_PDB="canary-manual/track-a/base/04-poddisruptionbudget.yaml"
 
 PDB_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
-const [pdbFile, aspect, ...depFiles] = process.argv.slice(1);
+// 參數：<aspect> <VS 檔> <TRACK_A_DEPLOYMENTS...> :: <要檢查的 PDB 所在 yaml...>
+const [aspect, vsFile, ...rest] = process.argv.slice(1);
+const sep = rest.indexOf("::");
+if (sep < 0) { console.error("PDB_SCRIPT: 參數裡缺 :: 分隔"); process.exit(2); }
+const depFiles = rest.slice(0, sep), files = rest.slice(sep + 1);
 
 let failed = false;
 function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+const load = f => y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean);
 
-// --- 兩份 Deployment：以 pod template 的 version label 分軌 ---
-if (depFiles.length === 0) {
-  console.error("沒有收到任何 Deployment（TRACK_A_DEPLOYMENTS 是空的？），無從對照。");
+const vs = load(vsFile).find(d => d.kind === "VirtualService");
+const def = vs && vs.spec && (vs.spec.http || []).find(h => h && h.name === "default");
+const official = def && def.route && def.route.length === 1 && def.route[0].destination
+  && def.route[0].destination.subset;
+if (!official) {
+  console.error(vsFile + ": 從 default 規則推不出正式色（要剛好一個帶 subset 的 destination）。");
   process.exit(1);
 }
-const tracks = {};
+const deps = [];
 for (const f of depFiles) {
-  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+  for (const d of load(f)) {
     if (d.kind !== "Deployment") continue;
-    const labels = d.spec && d.spec.template && d.spec.template.metadata
-      && d.spec.template.metadata.labels;
-    const v = labels && labels.version;
-    if (v !== "stable" && v !== "canary") {
-      fail(f + ": pod template 的 version label = " + JSON.stringify(v) + "，不是 stable／canary");
+    const labels = d.spec && d.spec.template && d.spec.template.metadata && d.spec.template.metadata.labels;
+    if (!labels || !labels.version) { fail(f + ": pod template 沒有 version label"); continue; }
+    deps.push({ f, d, labels });
+  }
+}
+const main = deps.filter(x => x.labels.version === official);
+const others = deps.filter(x => x.labels.version !== official);
+if (main.length !== 1 || others.length !== 1) {
+  console.error("TRACK_A_DEPLOYMENTS 要剛好一份正式色（" + official + "）＋一份另一色，實際 "
+    + main.length + " ＋ " + others.length + "。");
+  process.exit(1);
+}
+const prod = main[0], other = others[0];
+const selects = (ml, labels) => Object.entries(ml).every(([k, v]) => labels[k] === v);
+
+const pdbs = [];
+for (const f of files) for (const d of load(f)) if (d.kind === "PodDisruptionBudget") pdbs.push({ f, d });
+if (pdbs.length === 0) {
+  console.error("track-a 底下一份 PodDisruptionBudget 都沒有 —— 正式色沒有保護（3.9）。");
+  process.exit(1);
+}
+
+for (const { f, d } of pdbs) {
+  const name = f + ": PodDisruptionBudget " + (d.metadata && d.metadata.name);
+  const sel = d.spec && d.spec.selector;
+  const ml = sel && !sel.matchExpressions && sel.matchLabels;
+  if (!ml || Object.keys(ml).length === 0) {
+    fail(name + " 的 selector 要用非空的 matchLabels（這項檢查不解讀 matchExpressions）。",
+      "  官方：\"An empty selector ({}) matches every pod in the namespace.\"");
+    continue;
+  }
+  if (aspect === "selector") {
+    if (d.apiVersion !== "policy/v1") fail(name + " 的 apiVersion = " + d.apiVersion + "，應該是 policy/v1（3.9）");
+    const ns = d.metadata && d.metadata.namespace, depNs = prod.d.metadata && prod.d.metadata.namespace;
+    if (!ns || ns !== depNs) {
+      fail(name + " 的 namespace = " + JSON.stringify(ns) + "，跟 " + prod.f + " 的 " + JSON.stringify(depNs)
+        + " 不同 —— 不同 namespace 就等於沒有 PDB。");
+    }
+    if (!selects(ml, prod.labels)) {
+      fail(name + " 的 selector " + JSON.stringify(ml) + " 選不到正式色 " + official + "（" + prod.f + " 的 "
+        + JSON.stringify(prod.labels) + "）",
+        "  PDB 靜靜失效，node drain 可以一次拿光正式色。正式色推自 " + vsFile + " 的 default 規則。");
+    }
+    if (selects(ml, other.labels)) {
+      fail(name + " 的 selector " + JSON.stringify(ml) + " 也選得到另一色（" + other.f + "）",
+        "  selector 要帶 version: " + official + "（3.9）。");
+    }
+  } else if (aspect === "min-available") {
+    const min = d.spec.minAvailable;
+    if (d.spec.maxUnavailable !== undefined) fail(name + " 用了 maxUnavailable —— 3.9 用 minAvailable: 1，兩者擇一。");
+    if (!Number.isInteger(min) || min < 1) {
+      fail(name + " 的 minAvailable = " + JSON.stringify(min) + "，應該是 >= 1 的整數（不用百分比）。");
       continue;
     }
-    if (tracks[v]) { fail(f + ": 第二份 version: " + v + " 的 Deployment（另一份在 " + tracks[v].file + "）"); continue; }
-    tracks[v] = { file: f, dep: d, labels };
-  }
-}
-for (const v of ["stable", "canary"]) {
-  if (!tracks[v]) fail("TRACK_A_DEPLOYMENTS 裡找不到 pod template version: " + v + " 的 Deployment，無從對照。");
-}
-if (failed) process.exit(1);
-const stable = tracks.stable, canary = tracks.canary;
-
-function selects(matchLabels, podLabels) {
-  return Object.entries(matchLabels).every(([k, v]) => podLabels[k] === v);
-}
-
-// --- PDB 本體 ---
-const pdb = y.loadAll(fs.readFileSync(pdbFile, "utf8")).filter(Boolean)
-  .find(d => d.kind === "PodDisruptionBudget");
-if (!pdb || !pdb.spec) {
-  console.error(pdbFile + ": 找不到 kind: PodDisruptionBudget 或它沒有 spec（3.9）");
-  process.exit(1);
-}
-
-if (aspect === "selector") {
-  if (pdb.apiVersion !== "policy/v1") {
-    fail(pdbFile + ": apiVersion = " + pdb.apiVersion + "，應該是 policy/v1（照 3.9）");
-  }
-  const ns = pdb.metadata && pdb.metadata.namespace;
-  const depNs = stable.dep.metadata && stable.dep.metadata.namespace;
-  if (!ns || ns !== depNs) {
-    fail(pdbFile + ": metadata.namespace = " + JSON.stringify(ns) + "，跟 " + stable.file
-      + " 的 " + JSON.stringify(depNs) + " 不同", "  PDB 只選得到同 namespace 的 pod —— 不同就等於沒有 PDB。");
-  }
-  const sel = pdb.spec.selector;
-  if (!sel || sel.matchExpressions) {
-    fail(pdbFile + ": spec.selector 必須只用 matchLabels（這項檢查不解讀 matchExpressions）。");
-    process.exit(1);
-  }
-  const ml = sel.matchLabels;
-  if (!ml || typeof ml !== "object" || Object.keys(ml).length === 0) {
-    fail(pdbFile + ": spec.selector.matchLabels 是空的或不存在。",
-      "  官方：\"An empty selector ({}) matches every pod in the namespace.\" —— 會選到 canary。");
-    process.exit(1);
-  }
-  if (!selects(ml, stable.labels)) {
-    fail(pdbFile + ": selector " + JSON.stringify(ml) + " 不是 " + stable.file
-      + " pod template labels " + JSON.stringify(stable.labels) + " 的子集",
-      "  PDB 選不到 stable pod → 靜靜失效，node drain 可以一次拿光 stable。selector 要跟著 labels 改。");
-  }
-  if (selects(ml, canary.labels)) {
-    fail(pdbFile + ": selector " + JSON.stringify(ml) + " 也選得到 " + canary.file
-      + " 的 pod " + JSON.stringify(canary.labels),
-      "  canary 只有 1 個 pod，被 minAvailable 保護就是零次自願驅逐 → 那個 node 永遠 drain 不完。",
-      "  selector 要帶 version: stable（3.9）。");
-  }
-  process.exit(failed ? 1 : 0);
-}
-
-if (aspect === "min-available") {
-  const min = pdb.spec.minAvailable;
-  if (pdb.spec.maxUnavailable !== undefined) {
-    fail(pdbFile + ": 用了 maxUnavailable —— 3.9 用 minAvailable: 1，兩者擇一。");
-  }
-  if (!Number.isInteger(min) || min < 1) {
-    fail(pdbFile + ": spec.minAvailable = " + JSON.stringify(min) + "，應該是 ≥ 1 的整數（3.9 是 1；不用百分比）。",
-      "  0 或不寫等於沒有保護。");
-    process.exit(1);
-  }
-  // replicas 不寫時 Deployment 預設 1 —— 一樣要擋
-  const raw = stable.dep.spec.replicas;
-  const replicas = raw === undefined || raw === null ? 1 : raw;
-  if (!Number.isInteger(replicas)) {
-    fail(stable.file + ": spec.replicas = " + JSON.stringify(raw) + " 不是整數，無從對照。");
-  } else if (min >= replicas) {
-    fail(pdbFile + ": minAvailable = " + min + " ≥ " + stable.file + " 的 replicas = " + replicas
-      + (raw === undefined || raw === null ? "（沒寫，預設 1）" : ""),
-      "  等於零次自願驅逐：跑著 stable pod 的 node 永遠 drain 不完。stable replicas 要 > minAvailable（3.9）。");
-  }
-  process.exit(failed ? 1 : 0);
-}
-
-console.error("PDB_SCRIPT: 不認得的 aspect " + aspect);
-process.exit(2);
-'
-
-for aspect in selector min-available; do
-  check "pdb $aspect" node -e "$PDB_SCRIPT" "$TRACK_A_PDB" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
-done
-
-# FR-5：canary 不得被「任何」PDB 選到 —— 不只上面那一份。之後有人在 track-a 別處
-# 另加一份 PDB（例如照通用範本給每個 Deployment 都配一份），上面的檢查看不到它。
-# 動態列出 track-a 底下全部 yaml，只要某份文件是 PodDisruptionBudget 且選得到
-# canary 的 pod template labels 就 FAIL。
-PDB_NO_CANARY_SCRIPT='
-const fs = require("fs"), y = require("js-yaml");
-// 參數：<TRACK_A_DEPLOYMENTS...> :: <track-a 全部 yaml...>
-const args = process.argv.slice(1), sep = args.indexOf("::");
-if (sep < 0) { console.error("PDB_NO_CANARY_SCRIPT: 參數裡缺 :: 分隔"); process.exit(2); }
-const depFiles = args.slice(0, sep), files = args.slice(sep + 1);
-// 哪一份是 canary 看 pod template 的 version label，不看檔名或陣列位置
-const canaries = [];
-for (const f of depFiles) {
-  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
-    const l = d.kind === "Deployment" && d.spec && d.spec.template && d.spec.template.metadata
-      && d.spec.template.metadata.labels;
-    if (l && l.version === "canary") canaries.push(l);
-  }
-}
-// 跟 PDB_SCRIPT 一樣嚴格：canary 必須剛好一份，0 份或 2 份都無從對照
-if (canaries.length !== 1) {
-  console.error("TRACK_A_DEPLOYMENTS 裡 pod template version: canary 的 Deployment 有 " + canaries.length + " 份（應該是 1），無從對照。");
-  process.exit(1);
-}
-const labels = canaries[0];
-let failed = false, seen = 0;
-for (const f of files) {
-  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
-    if (d.kind !== "PodDisruptionBudget") continue;
-    seen++;
-    const sel = (d.spec && d.spec.selector) || {};
-    const ml = sel.matchLabels || {};
-    // matchExpressions 不解讀：寧可多擋，請改用 matchLabels
-    const hit = !sel.matchExpressions && Object.entries(ml).every(([k, v]) => labels[k] === v);
-    if (hit || sel.matchExpressions) {
-      console.error(f + ": PodDisruptionBudget " + (d.metadata && d.metadata.name) + " 選得到 canary pod"
-        + (sel.matchExpressions ? "（或用了這項檢查不解讀的 matchExpressions）" : ""));
-      console.error("  canary 只有 1 個 pod，任何 PDB 保護它都會讓那個 node 永遠 drain 不完（3.9、FR-5）。");
-      failed = true;
+    const raw = prod.d.spec.replicas;
+    const replicas = raw === undefined || raw === null ? 1 : raw;
+    if (!Number.isInteger(replicas) || min >= replicas) {
+      fail(name + " 的 minAvailable = " + min + "，沒有小於 " + prod.f + " 的 replicas = " + JSON.stringify(raw),
+        "  等於零次自願驅逐：跑著這些 pod 的 node 永遠 drain 不完（3.9）。");
     }
+  } else {
+    console.error("PDB_SCRIPT: 不認得的 aspect " + aspect);
+    process.exit(2);
   }
 }
-if (seen === 0) { console.error("track-a 底下一份 PodDisruptionBudget 都沒有 —— stable 沒有保護（3.9）。"); process.exit(1); }
 process.exit(failed ? 1 : 0);
 '
 
+# 動態列出 track-a 底下全部 yaml：之後有人在別處另加一份 PDB 也會被檢查到。
 mapfile -t TRACK_A_ALL_YAML < <(find canary-manual/track-a -type f -name '*.yaml' | sort)
-check "pdb no PodDisruptionBudget in track-a selects canary" \
-  node -e "$PDB_NO_CANARY_SCRIPT" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
+check "pdb file exists" test -f "$TRACK_A_PDB"
+for aspect in selector min-available; do
+  check "pdb $aspect" \
+    node -e "$PDB_SCRIPT" "$aspect" "$TRACK_A_VS" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
+done
 
 # =============================================================================
 # 檢查 15：canary.sh 的 promote / rollback / undo 已停用（US-107，CANARY-COMPLETE.md 8.2／8.3）
@@ -2454,9 +2531,9 @@ check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_s
 #
 # 這個檢查在防什麼（CANARY-COMPLETE.md 附錄 B.3）：AuthorizationPolicy 的每一種
 # 壞法都【沒有症狀】—— 變寬的 policy 照樣「正常運作」，只是 namespace 內的任何
-# pod 又能繞過 gateway 與 cookie 閘門直接打 canary 或 actuator。
-#   ap-selector：selector 要同時選到 stable 與 canary 的 pod template。只選到 stable
-#     （例如加上 version: stable）時，最想擋的「直接打 canary」沒被擋；選不到任何一軌
+# pod 又能繞過 gateway 與 cookie 閘門直接打任一色或 actuator。
+#   ap-selector：selector 要同時選到兩色的 pod template。只選到一色
+#     （例如加上 version）時，另一色沒被擋；選不到任何一色
 #     （labels 改了 selector 沒跟著改）時整份靜靜失效；拿掉 selector 則套用到整個
 #     namespace。期望值從 TRACK_A_DEPLOYMENTS 讀（以 pod template 的 version label
 #     分軌），不寫死 labels；namespace 也要跟 Deployment 一致。action 要明寫 ALLOW。
@@ -2521,8 +2598,8 @@ function tracksOf() {
       const labels = d.spec && d.spec.template && d.spec.template.metadata
         && d.spec.template.metadata.labels;
       const v = labels && labels.version;
-      if (v !== "stable" && v !== "canary") {
-        fail(f + ": pod template 的 version label = " + JSON.stringify(v) + "，不是 stable／canary");
+      if (typeof v !== "string" || !v) {
+        fail(f + ": pod template 沒有 version label（" + JSON.stringify(v) + "）");
         continue;
       }
       if (tracks[v]) { fail(f + ": 第二份 version: " + v + " 的 Deployment（另一份在 " + tracks[v].file + "）"); continue; }
@@ -2531,8 +2608,8 @@ function tracksOf() {
         sa: podSpec && podSpec.serviceAccountName };
     }
   }
-  for (const v of ["stable", "canary"]) {
-    if (!tracks[v]) fail("TRACK_A_DEPLOYMENTS 裡找不到 pod template version: " + v + " 的 Deployment，無從對照。");
+  if (Object.keys(tracks).length !== 2) {
+    fail("TRACK_A_DEPLOYMENTS 要推出兩個不同顏色的 Deployment，實際: " + JSON.stringify(Object.keys(tracks)));
   }
   if (failed) process.exit(1);
   return tracks;
@@ -2560,18 +2637,15 @@ if (aspect === "ap-selector") {
   const ml = ap.spec.selector && ap.spec.selector.matchLabels;
   if (!ml || typeof ml !== "object" || Object.keys(ml).length === 0) {
     fail(apFile + ": spec.selector.matchLabels 是空的或不存在 —— 沒有 selector 的 policy 套用到整個 namespace。",
-      "  要寫 app label，同時選到 stable 與 canary（B.3）。");
+      "  要寫 app label，同時選到兩色（B.3）。");
     process.exit(1);
   }
-  for (const v of ["stable", "canary"]) {
-    const t = tracks[v];
+  for (const [v, t] of Object.entries(tracks)) {
     if (!Object.entries(ml).every(([k, val]) => t.labels[k] === val)) {
       fail(apFile + ": selector " + JSON.stringify(ml) + " 選不到 " + t.file + "（" + v + "）的 pod template labels "
         + JSON.stringify(t.labels),
-        v === "canary"
-          ? "  canary pod 沒被 policy 保護：namespace 內任何 pod 都能不帶 cookie 直接打 canary。"
-          : "  stable pod 沒被 policy 保護：namespace 內任何 pod 都能繞過 gateway 直接打 stable。",
-        "  selector 只用兩軌共有的 label（app），labels 改了要跟著改。");
+        "  " + v + " pod 沒被 policy 保護：namespace 內任何 pod 都能繞過 gateway 直接打它。",
+        "  selector 只用兩色共有的 label（app），不含 version；labels 改了要跟著改。");
     }
   }
   process.exit(failed ? 1 : 0);

@@ -7,7 +7,7 @@
 #   US-008 之前，ConfigMap 的名字帶版本號（...-config-1.2.3），Deployment 的
 #   volumes[config].configMap.name 也跟著寫版本號 —— 改設定 = 改名字 = 改到
 #   pod template，於是 kubectl apply 會自動滾動更新。US-008 把名字固定成
-#   ...-config-stable / -canary 之後，那條因果鏈斷了：
+#   ...-config-<色> 之後，那條因果鏈斷了：
 #
 #       改 ConfigMap 內容 → apply → pod template 一個欄位都沒變
 #         → 沒有任何 pod 重啟 → 而 Spring 只在【啟動時】讀一次設定檔
@@ -180,7 +180,7 @@ for (const { file, doc } of deployments) {
       console.error("  一段說明「少了它會壞在哪裡」的註解，而註解只有人寫得出來。");
       console.error("  請在 spec.template.metadata.annotations 底下加上");
       console.error("    config-hash: \"0000\"");
-      console.error("  以及說明註解（照抄 20-deployment-stable.yaml 的那一段），再跑一次。");
+      console.error("  以及說明註解（照抄 20-deployment-blue.yaml 的那一段），再跑一次。");
     } else {
       console.error(file + ": 有 " + hits.length + " 行 config-hash:，不知道該改哪一行。");
       console.error("  pod template 底下只能有一個。多出來的那個很可能是 Deployment");

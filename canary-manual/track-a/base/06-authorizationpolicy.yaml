@@ -1,10 +1,10 @@
 # =============================================================================
 # base/ — AuthorizationPolicy（只允許 ingress gateway；CANARY-COMPLETE.md 附錄 B.3，US-108）
 #
-# 【這份在擋什麼】canary 的閘門是 VirtualService 的 cookie 規則，而 VS 只綁在
+# 【這份在擋什麼】新版那一色的閘門是 VirtualService 的 cookie 規則，而 VS 只綁在
 #   ingress gateway 上（03-virtualservice.yaml 不含 mesh，3.4）。所以 namespace
 #   內任何一個 pod 只要直接打 Service 或 pod IP，就完全繞過了 gateway：
-#   想打 canary 就打 canary（不用 cookie、不用在 pilot 名單上），也能直接打
+#   想打哪一色就打哪一色（不用 cookie、不用在 pilot 名單上），也能直接打
 #   actuator 之類只該在叢集內部看的路徑。這份 policy 讓 BFF 的 sidecar 只接受
 #   「帶 ingress gateway 身分」的請求，其他來源一律 403（這個身分能分到多細，見下面
 #   「實際擋得住什麼」—— 跟 gateway 同 SA 的 pod 分不出來）。
@@ -44,9 +44,9 @@
 #   預設的 HTTP 探針改寫（由 sidecar 代為探測）。叢集或 pod 關掉這個改寫時，
 #   探針會被這份擋下、pod 永遠不 Ready（PRD Open Question 3；4.1 第 (6) 項）。
 #
-# 【stable 與 canary 共用同一個 ServiceAccount】（00-serviceaccount.yaml，B.3）
-#   所以 policy 無法用 principal 區分兩軌；selector 只用 app label，刻意同時
-#   選到兩軌 —— 漏掉 canary 的話，最想擋的「直接打 canary」反而沒被擋。
+# 【blue 與 green 共用同一個 ServiceAccount】（00-serviceaccount.yaml，B.3）
+#   所以 policy 無法用 principal 區分兩色；selector 只用 app label、不含 version，
+#   刻意同時選到兩色 —— 漏掉任何一色，那一色就能被直接打、完全沒被擋。
 #   檢查 [16] 從兩份 Deployment 的 pod template labels 對照 selector。
 #
 # apiVersion：security.istio.io/v1 需要 Istio ≥ 1.22；更舊的叢集改成
@@ -62,7 +62,7 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app: pmc-epmmformquerygui         # 只用 app：stable 與 canary 都要選到（見檔頭）；
+      app: pmc-epmmformquerygui         # 只用 app：blue 與 green 都要選到（見檔頭）；
                                         # 不可以整段拿掉 selector —— 那會套用到整個 namespace
   action: ALLOW                         # 明寫出來：有 ALLOW policy 時，沒比對到的請求一律拒絕
   rules:

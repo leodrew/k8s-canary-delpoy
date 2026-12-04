@@ -2,10 +2,11 @@
 # Track A — VirtualService（整套機制的核心）
 #
 # 設計重點：
-#   1. 帶 canary=always cookie、且路徑在這支 app 底下的請求 → 100% 進 canary
-#   2. 其他所有請求                                         → 100% 進 stable
-#   3. 正式流量的 route 只有 stable 一個 destination，canary 根本不在裡面
-#      → pilot run 期間對正式使用者「零風險」，因為沒有任何正式流量進 canary
+#   1. 帶 canary=always cookie、且路徑在這支 app 底下的請求 → 100% 進 green
+#   2. 其他所有請求                                         → 100% 進 blue（目前的正式色）
+#   3. 正式流量的 route 只有 blue 一個 destination，green 根本不在裡面
+#      → pilot run 期間沒有任何正式流量進 green
+#   顏色不代表新舊：哪一色是正式版就是看這份檔案（CANARY-COMPLETE.md 第 2 章）。
 #
 # 【順序決定一切】match 是 first-match-wins，cookie 規則一定要放在最前面。
 #                 放在後面的話永遠不會被執行到（見 guide Part 6.6 踩雷 2）。
@@ -36,21 +37,21 @@ spec:
 
   http:
     # =========================================================================
-    # 規則 1：PILOT RUN —— 帶 cookie 的人走 canary
+    # 規則 1：PILOT RUN —— 帶 cookie 的人走 green
     # =========================================================================
     - name: pilot-run
       match:
         # cookie 與 uri 寫在【同一個】match 物件裡 = AND。
         # 拆成兩個 "- " 項目就變成 OR：任何帶 cookie 的請求（不論路徑）、
-        # 加上任何打到這支 app 的請求（不論有沒有 cookie）全部進 canary ——
-        # 那等於把正式流量整包送進 canary。
+        # 加上任何打到這支 app 的請求（不論有沒有 cookie）全部進 green ——
+        # 那等於把正式流量整包送進 green。
         - headers:
             cookie:
               # 精準比對 canary=always 這個 cookie。
               # 用完整的分隔符比對，避免誤中 xcanary=always 之類的名稱。
               regex: "^(.*;\\s*)?canary=always(\\s*;.*)?$"
           # 【修正】原本只比對 cookie、沒有路徑條件：握有 cookie 的人對
-          # myapp.example.com 上【任何路徑】的請求都會被送進【這支 app】的 canary
+          # myapp.example.com 上【任何路徑】的請求都會被送進【這支 app】的 green
           # —— 包含同 host 的 FormEdit / FormRender。cookie 的 Path 已經縮到
           # /gui_epmmFormQuery，所以今天瀏覽器不會把它送到別的路徑；但一旦有人把
           # cookie path 改回 /，就變成跨 app 劫持。這一行是路由層自己的護欄。
@@ -59,15 +60,16 @@ spec:
       route:
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: canary
+            subset: green
             port:
               number: 8080
       headers:
         response:
           set:
             # pilot 使用者可以在瀏覽器 F12 的 Network 分頁看到這個 header，
-            # 用來確認「我現在真的在 canary 上」。這是驗收的關鍵證據。
-            x-app-track: "canary"
+            # 用來確認「我現在真的在新版那一色上」。值要等於這條 route 的 subset，
+            # 寫錯的話驗收的關鍵證據會說謊。
+            x-app-track: "green"
       timeout: 15s
       retries:
         attempts: 3
@@ -83,28 +85,28 @@ spec:
         retryOn: "reset,connect-failure,refused-stream"
 
     # =========================================================================
-    # 規則 2：正式流量 —— 全部走 stable
+    # 規則 2：正式流量 —— 全部走 blue（目前的正式色）
     # =========================================================================
     - name: primary
       match:
         - uri: { prefix: /gui_epmmFormQuery/ }
         - uri: { exact: /gui_epmmFormQuery }
       route:
-        # 【修正】只有 stable 一個 destination。原本還掛著一個 weight: 0 的
-        # canary destination，問題在 headers.response.set 是【route 層級】的：
-        # 兩個 destination 回來的東西都會被貼上 x-app-track: stable。今天 weight
+        # 【修正】只有正式色一個 destination。原本還掛著一個 weight: 0 的
+        # 第二個 destination，問題在 headers.response.set 是【route 層級】的：
+        # 兩個 destination 回來的東西都會被貼上同一個 x-app-track。今天 weight
         # 是 0 看不出來，但任何人一放量，SOP 唯一的驗證訊號就開始說謊。
         # 這套機制的定位是「不做百分比分流」，所以不留那個引誘人去改的欄位 ——
         # 真要放量時再加回來，並同時把 header 改成由 app 依 APP_TRACK 自己發。
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: stable
+            subset: blue
             port:
               number: 8080
       headers:
         response:
           set:
-            x-app-track: "stable"
+            x-app-track: "blue"      # 要等於上面的 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -118,7 +120,7 @@ spec:
       route:
         - destination:
             host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
-            subset: stable
+            subset: blue
             port:
               number: 8080
       # 【修正】原本沒有 timeout。規則 1、2 都有 15s，唯獨 catch-all 沒有 ——

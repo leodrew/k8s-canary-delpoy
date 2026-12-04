@@ -405,5 +405,5 @@ skills CLI 自己的算法，手算對不上；寫一個假 hash 進去，CLI �
 ## YAML 註解的密度
 
 這個 repo 的註解是用來解釋「為什麼」的，而且寫得很長。
-以 `canary-manual/track-a/release/20-deployment-stable.yaml` 為基準。
+以 `canary-manual/track-a/release/20-deployment-blue.yaml` 為基準。
 加一個 key 卻沒有註解說明「少了它會壞在哪裡」，就是不符合這個 repo 的風格。

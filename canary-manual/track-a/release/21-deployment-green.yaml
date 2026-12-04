@@ -1,30 +1,29 @@
 # =============================================================================
-# Track A — CANARY Deployment（只有帶 cookie 的 pilot 使用者打得到）
+# Track A — GREEN Deployment
 #
-# 跟 stable 的差別只有三處：
-#   1. name  : ...-canary
-#   2. label : version: canary
-#   3. replicas: 1  ← 重要，見下方說明
+# 規格跟 20-deployment-blue.yaml 對稱；差別只有顏色（name、version label、掛的
+# ConfigMap）以及 pilot 機制的兩個 env（APP_TRACK、APP_CANARY_ENABLED）。
+# 【顏色不代表新舊】哪一色是正式版只由 VirtualService 決定（目前是 blue，所以
+#   新版部署在這裡），每發布一輪角色對調（CANARY-COMPLETE.md 第 2 章、3.7）。
 #
-# 【為什麼 replicas 必須是 1】
-#   你的 app 用 in-memory HttpSession，而 sessionAffinity 在 Istio 下不生效
-#   （見 guide Part 6.2）。canary 若開 2 個 pod，pilot 使用者的請求會在兩個
-#   canary pod 之間跳，session 找不到就被踢回 Keycloak 重登 —— pilot run 會
-#   一直被中斷，測不下去。
-#   開 1 個 pod 是最簡單可靠的解法。若真的需要多個 canary pod，就必須在
-#   DestinationRule 的 canary subset 上加 consistentHash（見 04 檔案的註解）。
+# 【兩個 pod 靠什麼不掉 session】app 用 in-memory HttpSession。DestinationRule
+#   spec.trafficPolicy 的 consistentHash（epmm-affinity cookie）沒有被任何 subset
+#   覆寫，所以 blue、green 兩個 subset 都套用 —— 同一個使用者固定打到同一個 pod。
+#   pod 數量變動（滾動更新、drain）時仍可能被換 pod 而要重新登入。
 # =============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: pmc-epmmformquerygui-canary
+  name: pmc-epmmformquerygui-green
   namespace: ea-pmc
   labels:
     app: pmc-epmmformquerygui
-    version: canary
+    version: green
 spec:
-  replicas: 0                    # 【靜止狀態】平時 0；發布時改成 1（見 SOP-apply-only.md）
-  revisionHistoryLimit: 3
+  # 兩色的 replicas 必須相等而且 ≥ 2（理由見 20-deployment-blue.yaml 同一處）。
+  # 不是正式色的時候也不縮：它是下一次切換的目標，或上一版的 rollback 目標。
+  replicas: 2
+  revisionHistoryLimit: 5
   progressDeadlineSeconds: 600
   minReadySeconds: 15
 
@@ -37,23 +36,23 @@ spec:
   selector:
     matchLabels:
       app: pmc-epmmformquerygui
-      version: canary
+      version: green             # 建立後不可修改
 
   template:
     metadata:
       labels:
         app: pmc-epmmformquerygui
-        version: canary
+        version: green           # Service 用 app 選中；DestinationRule 用 version 分 subset
       annotations:
-        # config-hash —— 完整說明在 20-deployment-stable.yaml 的同一個位置。
-        # 摘要：值是【這一軌】的 ConfigMap（pmc-epmmformquery-config-canary）的
+        # config-hash —— 完整說明在 20-deployment-blue.yaml 的同一個位置。
+        # 摘要：值是【這一色】的 ConfigMap（pmc-epmmformquery-config-green）的
         # data["application.yml"] 的 sha256 前 8 碼，由 scripts/sync-config-hash.sh
         # 計算後回寫，不要手改。ConfigMap 的名稱固定之後，改設定內容不會改到 pod
         # template，沒有這一行就不會觸發滾動更新 —— 新設定 apply 了卻沒有生效，
         # 而且不會報錯。改完 ConfigMap 要跑一次同步腳本，並跟設定放同一個 commit。
-        # 兩軌的值目前會【相同】（兩份 ConfigMap 的 data 逐字相同，見 validate.sh
-        # 檢查 [8c]）；canary 依 3.5.1 分歧的那一天它們才會不同，那是預期的。
-        config-hash: "1d2149da"
+        # 兩色的值目前會【相同】（兩份 ConfigMap 的 data 逐字相同，見 validate.sh
+        # 檢查 [8c]）；依 3.5.1 分歧的那一天它們才會不同，那是預期的。
+        config-hash: "e7c86f6e"
         proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
       serviceAccountName: pmc-epmmformquerygui
@@ -68,9 +67,20 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 
+      topologySpreadConstraints:
+        # 跟 blue 相同：green 也可能是正式色，兩個 pod 擠在同一個 node 上的話，
+        # 那個 node 一掛就是整色中斷。
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: pmc-epmmformquerygui
+              version: green
+
       containers:
         - name: app
-          # >>> 【三處之一】發布時改成新版本 <<<
+          # >>> 發布時只改這一行（green 是新版那一色時） <<<
           image: your-registry/pmc-epmmformquerygui:1.2.3
           imagePullPolicy: IfNotPresent
 
@@ -83,7 +93,7 @@ spec:
             - secretRef:
                 name: pmc-epmmformquery-secret
           env:
-            # 【設定載入路徑 — 完整說明見 20-deployment-stable.yaml 的同一段】
+            # 【設定載入路徑 — 完整說明見 20-deployment-blue.yaml 的同一段】
             # 路徑要對上底下 volumeMounts 的 config（mountPath: /app/config）。
             # image 的 Dockerfile:120 內建 SPRING_CONFIG_LOCATION=file:/config/application.yaml，
             # 而這個 repo 從來不往 /config 掛東西 —— 那個路徑找不到檔案，Spring Boot
@@ -93,23 +103,22 @@ spec:
             # （merge 語意），它蓋不掉 image 那個同名變數，所以壞路徑依然生效。
             #
             # 【代價】replace 語意，不是 merge：jar 裡的 application.yml 完全不會
-            # 被載入，ConfigMap 沒寫的 key 一律退回 Java 的 @Value 預設值。canary
-            # 這一側特別要記住這件事 —— US-008 之後兩軌各有自己的 ConfigMap，
-            # 「只改 canary 那份」很容易變成「只在 canary 那份漏掉某個 key」，
+            # 被載入，ConfigMap 沒寫的 key 一律退回 Java 的 @Value 預設值。兩色
+            # 各有自己的 ConfigMap，「只改新版那一色」很容易變成「只在那一份
+            # 漏掉某個 key」，
             # 而漏掉的症狀多半不是啟動失敗，是行為安靜地不一樣。
             # 完整的必備 key 清單見 CANARY-COMPLETE.md 附錄 C，由
             # scripts/validate.sh 檢查 [2]/[3] 釘住。
             - name: SPRING_CONFIG_LOCATION
               value: "file:/app/config/application.yml"
+            # 跟 blue 的差別是 app 的 pilot 機制角色，不是顏色（見 20-deployment-blue.yaml）。
             - name: APP_TRACK
-              value: "canary"               # log 裡可以直接分辨
-            # 自動分流的主開關。只有 canary 這一份要設 true；stable 維持預設
-            # false —— stable 發 cookie 而 canary 沒有 endpoint 的話，
-            # 拿到 cookie 的人會被規則 1 送進空的 subset，直接 503。
+              value: "canary"
+            # 自動分流的主開關。只有這一份設 true；blue 維持預設 false。
             #
-            # 收工時把這行改成 "false"（連同 image 改回 stable 版），
-            # 使用者會在下一次頁面導航被乾淨地送回 stable。
-            # 【不要】改用 replicas: 0 收工 —— 見 SOP-apply-only.md。
+            # 收工時把這行改成 "false"（連同 image 改回正式色的版本），
+            # 使用者會在下一次頁面導航被乾淨地送回正式色。
+            # 【不要】改用 replicas: 0 收工 —— 見 CANARY-COMPLETE.md 8.2。
             - name: APP_CANARY_ENABLED
               value: "true"
             - name: POD_NAME
@@ -122,20 +131,20 @@ spec:
             limits:   { memory: "1Gi",   cpu: "1000m" }
 
           # --- 探針：liveness 與 readiness 打【不同】的端點 ----------------------
-          # 跟 stable 那份完全一樣，理由的完整版寫在 20-deployment-stable.yaml 的同一段，
+          # 跟 blue 那份完全一樣，理由的完整版寫在 20-deployment-blue.yaml 的同一段，
           # 這裡只留摘要：三個探針共用聚合端點 /actuator/health 的話，依賴抖一下會讓
           # readiness 和 liveness 同時掉，而 liveness 掉 = kubelet 重啟 pod，
           # 把幾秒鐘的依賴故障放大成一次重啟（並清掉 in-memory 的 HttpSession）。
           # 路徑前綴綁著 ConfigMap 的 management.endpoints.web.base-path，
           # 端點本身則要 management.endpoint.health.probes.enabled: true 才存在；
-          # validate.sh 的檢查 [7] 會從 canary 這一軌自己掛的那份 ConfigMap 推導後對照。
+          # validate.sh 的檢查 [7] 會從這一色自己掛的那份 ConfigMap 推導後對照。
           #
           # ⚠【已知缺口】後端 SecurityConfig 的 permitAll 只有沒有前綴的
           #   /actuator/health(**)，帶前綴的路徑會回 302，而 kubelet 把 3xx 算成功
           #   → 這三個探針目前【無條件通過】。修法在另一個 repo，不在這次範圍內，
-          #   詳見 20-deployment-stable.yaml 的那一段與 CANARY-COMPLETE.md 3.6。
-          #   canary 這一軌尤其不能靠探針把關：它只有 1 個 replica、而且是拿真實
-          #   pilot 使用者在跑，探針說綠燈不代表新版本是好的 —— 看第 6 章的驗收步驟。
+          #   詳見 20-deployment-blue.yaml 的那一段與 CANARY-COMPLETE.md 3.6。
+          #   部署新版的那一色尤其不能靠探針把關：探針說綠燈不代表新版本是好的
+          #   —— 看第 6 章的驗收步驟。
           startupProbe:
             httpGet:
               path: /gui_epmmFormQuery/actuator/health/readiness
@@ -177,8 +186,8 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-            # Canary pilot 名單。canary 也要掛 —— 它要靠名單把「已經被移除、
-            # 但 cookie 還沒過期」的人趕回 stable（CanaryEvictionFilter）。
+            # Canary pilot 名單。green 也要掛 —— 它要靠名單把「已經被移除、
+            # 但 cookie 還沒過期」的人趕回正式色（CanaryEvictionFilter）。
             - name: canary-pilot
               mountPath: /app/canary          # 【關鍵】掛目錄，不是 subPath
               readOnly: true                  #   subPath 掛的檔案永遠不會更新
@@ -186,16 +195,16 @@ spec:
       volumes:
         - name: config
           configMap:
-            # 固定名稱、不帶版本號，而且是【canary 專屬】的那一份
-            # （檔案是 release/11-configmap-canary.yaml；stable 掛的是
-            #  ...-config-stable，完整說明在 20-deployment-stable.yaml 的同一處）。
+            # 固定名稱、不帶版本號，而且是【green 專屬】的那一份
+            # （檔案是 release/11-configmap-green.yaml；blue 掛的是
+            #  ...-config-blue，完整說明在 20-deployment-blue.yaml 的同一處）。
             #
-            # 這一行寫錯成 ...-config-stable 的話【不會有任何錯誤訊息】：
-            # canary pod 會正常起來、探針正常綠燈，只是安靜地讀 stable 的設定 ——
-            # 於是「改了 canary 的 CSP / downstream base-url 卻沒有生效」，
+            # 這一行寫錯成 ...-config-blue 的話【不會有任何錯誤訊息】：
+            # green pod 會正常起來、探針正常綠燈，只是安靜地讀 blue 的設定 ——
+            # 於是「改了 green 的 CSP / downstream base-url 卻沒有生效」，
             # 而拆成兩份 ConfigMap 的意義也一起消失。validate.sh 會從這份
             # Deployment 的 version label 推出它該掛哪一份來擋這件事。
-            name: pmc-epmmformquery-config-canary
+            name: pmc-epmmformquery-config-green
         - name: tmp
           emptyDir: {}
         - name: canary-pilot

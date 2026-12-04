@@ -1,5 +1,5 @@
 # =============================================================================
-# Track A — Service（一個 Service 同時涵蓋 stable 與 canary）
+# Track A — Service（一個 Service 同時涵蓋 blue 與 green）
 #
 # 【關鍵】selector 只寫 app，不要寫 version。
 #         寫了 version 就只會選到其中一軌，DestinationRule 的 subset 會沒有
@@ -20,7 +20,7 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    app: pmc-epmmformquerygui     # 只比對 app —— stable 和 canary 的 pod 都會被選中
+    app: pmc-epmmformquerygui     # 只比對 app —— blue 和 green 的 pod 都會被選中
   ports:
     - name: http                  # 必要：Istio 協定判定
       port: 8080

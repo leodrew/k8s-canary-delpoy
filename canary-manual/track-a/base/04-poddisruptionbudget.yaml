@@ -1,12 +1,12 @@
 # =============================================================================
-# Track A — PodDisruptionBudget（只保護 stable；CANARY-COMPLETE.md 3.9）
+# Track A — PodDisruptionBudget（目前只保護正式色 blue；CANARY-COMPLETE.md 3.9）
 #
-# 【為什麼需要】stable 有 2 個 pod（20-deployment-stable.yaml 的 replicas: 2），
-#   但沒有 PDB 時，node drain 走 eviction API 不會有任何東西擋它：兩個 stable pod
+# 【為什麼需要】blue 有 2 個 pod（20-deployment-blue.yaml 的 replicas: 2），
+#   但沒有 PDB 時，node drain 走 eviction API 不會有任何東西擋它：兩個 pod
 #   如果剛好在同一個 node、或兩個 node 被同時 drain，就是一次拿光 —— 正式流量
 #   全部 503，直到新 pod 在別的 node 起來、通過 readiness 為止。
 #   minAvailable: 1 讓 eviction API 在「驅逐後可用數會低於 1」時拒絕這次驅逐，
-#   所以同一時間最多只有 1 個 stable pod 因為 drain 而不在。
+#   所以同一時間最多只有 1 個 blue pod 因為 drain 而不在。
 #
 # 【它擋不住的】Kubernetes 官方："The budget can only protect against voluntary
 #   evictions, not all causes of unavailability." —— node 當機之類的非自願中斷
@@ -14,20 +14,19 @@
 #   and StatefulSet) are not limited by PDBs when doing rolling upgrades." ——
 #   發布期間的可用性靠的是 Deployment 自己的 maxUnavailable: 0，不是這份檔案。
 #
-# 【為什麼只保護 stable、不能給 canary PDB】canary 照設計永遠只有 1 個 pod
-#   （3.7；in-memory session 不能分給 2 個 pod）。對 1 個 pod 的 workload 設
-#   minAvailable: 1，就是官方說的 "requiring zero voluntary evictions"，而
-#   "you cannot successfully drain a Node running one of those Pods." ——
-#   跑著 canary pod 的那個 node 永遠 drain 不完，叢集維運會被一個 pilot 用的
-#   pod 卡住。canary 被驅逐的代價只是 pilot 使用者重新登入一次，可以接受。
-#   所以 selector 一定要帶 version: stable：只寫 app 的話會同時選到 canary pod，
-#   canary 那顆就被這份 PDB 保護到（拿 stable 的配額）；空的 selector 更糟 ——
+# 【為什麼 selector 一定要帶 version】只寫 app 的話兩色的 4 個 pod 共用這一份的
+#   minAvailable: 1，等於可以一次拿光正式色；空的 selector 更糟 ——
 #   "An empty selector ({}) matches every pod in the namespace."
 #
+# 【已知缺口】green 目前沒有 PDB。正式色一旦切到 green，這份保護的就是閒置的那一色。
+#   兩色對稱（各一份 PDB）是下一個改動；在那之前不要把正式色切到 green。
+#   validate.sh [14] 會擋「VS 的正式色不是 PDB 保護的那一色」。
+#
 # 【改動時要一起看】
-#   - stable 的 replicas 改成 1：minAvailable: 1 就變成「零次自願驅逐」，跟 canary
-#     一樣把 drain 卡死。replicas 要 > minAvailable（validate.sh [14] 會擋）。
-#   - stable pod template 的 labels 改了：selector 要跟著改，否則 PDB 什麼都選不到，
+#   - blue 的 replicas 改成 1：minAvailable: 1 就變成「零次自願驅逐」，
+#     "you cannot successfully drain a Node running one of those Pods."
+#     replicas 要 > minAvailable（validate.sh [14] 會擋）。
+#   - blue pod template 的 labels 改了：selector 要跟著改，否則 PDB 什麼都選不到，
 #     靜靜失效（validate.sh [14] 從 Deployment 讀 labels 對照，不寫死）。
 #
 # base/ 是低頻層：跟其他 base/ 檔案一樣單獨 stage、額外簽核（2.、8.1）。
@@ -35,14 +34,13 @@
 apiVersion: policy/v1                    # 照 3.9
 kind: PodDisruptionBudget
 metadata:
-  name: pmc-epmmformquerygui-stable-pdb
+  name: pmc-epmmformquerygui-blue-pdb
   namespace: ea-pmc                      # PDB 只選得到同 namespace 的 pod，要跟 Deployment 一致
 spec:
-  # 用整數不用百分比：stable 固定 2 個 pod，"1" 的意思最直接，
+  # 用整數不用百分比：每一色固定 2 個 pod，"1" 的意思最直接，
   # 讀的人不必自己把百分比換算成 pod 數。
   minAvailable: 1
   selector:
     matchLabels:
       app: pmc-epmmformquerygui
-      version: stable        # 只保護 stable —— canary 只有 1 個 pod，
-                             # 給它 PDB 會擋住 node drain（見檔頭）
+      version: blue          # 目前的正式色；少了這一行會把兩色算在一起（見檔頭）

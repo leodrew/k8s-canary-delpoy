@@ -1,8 +1,9 @@
 # =============================================================================
-# Track A — DestinationRule（把一個 Service 切成 stable / canary 兩個 subset）
+# Track A — DestinationRule（把一個 Service 切成 blue / green 兩個 subset）
 #
-# subset 名稱固定為 stable / canary，永遠不用改。
-# VirtualService 靠 subset 名稱決定流量往哪一軌。
+# subset 名稱固定為 blue / green，永遠不用改；顏色不代表新舊，哪一色是正式版
+# 由 VirtualService 決定。VirtualService 靠 subset 名稱決定流量往哪一色。
+# subset 名稱集合必須等於兩份 Deployment 的 version label（validate.sh [13b]）。
 # =============================================================================
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
@@ -16,8 +17,8 @@ spec:
   trafficPolicy:
     loadBalancer:
       # 【session 黏著】取代失效的 Service.sessionAffinity。
-      # canary 維持 replicas: 1 的話這個設定對 canary 不影響（只有一個 pod），
-      # 但對 stable 的 2 個 pod 有效，可減少使用者被登出的機率。
+      # 兩色各有 2 個 pod，這份預設策略兩個 subset 都套用，可減少使用者因為
+      # 換 pod（in-memory session）而被登出的機率。
       #
       # 這顆 cookie 是 Envoy 自己的，不是 app 的：Istio 的說明是「If specified,
       # a cookie with the TTL will be generated if the cookie is not present.」——
@@ -58,21 +59,10 @@ spec:
       maxEjectionPercent: 50      # 最多踢一半，避免全部被踢光
 
   subsets:
-    - name: stable
+    - name: blue
       labels:
-        version: stable           # 對應 Deployment pod template 的 label
+        version: blue             # 對應 Deployment pod template 的 label；對不上就是空 subset → 503
 
-    - name: canary
+    - name: green
       labels:
-        version: canary
-
-      # 若 canary 需要開超過 1 個 replica，把下面這段解開，
-      # 否則 pilot 使用者會在多個 canary pod 之間跳而被登出。
-      # name / ttl 要跟上面 spec.trafficPolicy 的一樣（理由同上）；
-      # 解開之後檢查 [13] 也會檢查這一段。
-      # trafficPolicy:
-      #   loadBalancer:
-      #     consistentHash:
-      #       httpCookie:
-      #         name: epmm-affinity
-      #         ttl: 28800s
+        version: green

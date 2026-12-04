@@ -61,7 +61,7 @@
   `pilot-run-guide.md` is deliberately kept: its reader is the end user, not operations.
 
 - **YAML comments here explain WHY, at length.** Look at
-  `canary-manual/track-a/release/20-deployment-stable.yaml` for the density to match. A key
+  `canary-manual/track-a/release/20-deployment-blue.yaml` for the density to match. A key
   added with no comment saying what breaks without it is off-pattern for this repo.
   Prose and comments are Traditional Chinese.
 

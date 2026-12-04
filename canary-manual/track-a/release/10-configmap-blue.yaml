@@ -1,51 +1,70 @@
 # =============================================================================
-# Track A — CANARY 的應用設定 ConfigMap（固定名稱，不帶版本號）
+# Track A — BLUE 的應用設定 ConfigMap（固定名稱，不帶版本號）
 #
-# 這份是 10-configmap-stable.yaml 的複本，兩者只有 metadata.name 與
-# labels.track 不同。「為什麼要拆成兩份」「為什麼名稱不帶版本號」「為什麼沒有
-# immutable: true、拿掉它之後靠哪三條規則補回來」整段寫在
-# 10-configmap-stable.yaml 的檔頭，這裡不重複一次 —— 說明只放一份，
-# 才不會有一天兩份說明各自演化成不同的內容。
+# 這份檔案原本叫 10-configmap-1.2.3.yaml，物件名稱是 ...-config-1.2.3，
+# 而且【兩軌共用同一份】。現在拆成兩份、名稱固定：
 #
-# 【現在兩份的 data 逐字相同，這是刻意的】拆檔案這個動作本身不應該引進任何設定
-#   差異。如果拆的同時順手改了值，之後 canary 行為跟 stable 不一樣時就有兩個
-#   嫌疑犯（拆檔案、改設定），而查 canary 的問題本來就比查 stable 難 ——
-#   canary 只有 pilot 使用者打得到，重現一次的成本高得多。
-#   scripts/validate.sh 有一條斷言比對兩份的 data["application.yml"] 是否一模一樣。
+#   10-configmap-blue.yaml  → pmc-epmmformquery-config-blue（本檔，blue 掛）
+#   11-configmap-green.yaml → pmc-epmmformquery-config-green（green 掛）
 #
-# 【要讓 canary 分歧的時候怎麼做】可以分歧的 key 只有這幾個
-#   （CANARY-COMPLETE.md 3.5.1）：
-#     app.security.csp-policy    canary 前端要多打一個外部服務時，可以先加 origin
-#     app.downstream.base-url    指向 canary 後端
-#     app.third-party.base-url   同上
-#     logging.level.*            canary 只有 pilot 使用者、log 量可控，可以開 DEBUG
-#   除了這幾行，其他每一個字都必須跟 stable 相同：promote 的做法是把這一份的
-#   data 整段複製進 stable 那份（CANARY-COMPLETE.md 第 5 章），差異越少，
-#   複製的時候越不容易把不該帶過去的東西一起帶過去。
-#   真的要分歧時，把 validate.sh 那條「兩份必須相同」的斷言改成「只有那幾個 key
-#   可以不同」，不要直接刪掉它 —— 刪掉之後兩份會開始無聲地漂移，而漂移的那一天
-#   沒有人會注意到。
+# 【顏色不代表新舊】blue / green 只是兩個對稱的位置，哪一色是正式版只由
+#   VirtualService 決定，每發布一輪角色對調（CANARY-COMPLETE.md 第 2 章）。
 #
-# 【APP_CANARY_ENABLED / APP_TRACK 不要寫進這份檔案】它們維持用 Deployment 的
-#   env 注入（CANARY-COMPLETE.md 3.5.1）。關掉 canary 時只要改一個 env，
-#   不必動設定檔、也不必重算 config-hash；寫進 ConfigMap 反而讓「這一軌是不是
-#   canary」這件事有兩個來源。
+# 【為什麼要拆成兩份】共用一份的時候，新版想多加一個 CSP connect-src origin、
+#   或想把 app.downstream.base-url 指到新版後端，都必須改到正式色也在讀的
+#   那一份 —— 於是「只想動新版」變成「連正式流量的 pod 一起滾動更新」。
+#   新版那一色存在的意義就是「先讓少數人踩」，而共用設定讓它做不到這件事。
+#   見 CANARY-COMPLETE.md 2.1。
+#
+# 【為什麼名稱不再帶版本號】舊做法有三處版本號要人工同步（image tag、
+#   Deployment 的 volumes[config].configMap.name、pod template 的 config-version
+#   annotation），少改一處就是「新版程式配到舊版設定」，而那件事不會報錯。
+#   更糟的是版本化命名跟 cleanup 會互咬：canary.sh cleanup 預設只留 3 份舊
+#   ConfigMap，回滾深度超過 3 版時那份 ConfigMap 已經被刪掉 → pod 卡在
+#   ContainerCreating，你就回不去了。名稱固定之後，整個 repo 只剩 image tag
+#   一處帶版本號。見 CANARY-COMPLETE.md 第 2 章。
+#
+# 【為什麼沒有 immutable: true】名稱固定代表這個物件會被反覆 apply 覆寫，而
+#   immutable 的 ConfigMap 建立後連 data 都不能改 —— kubectl apply 會直接以
+#   "field is immutable" 失敗，唯一的路是先 delete 再 create，而那個空窗期裡
+#   任何一個掛著它的 pod 只要重啟就會卡在 ContainerCreating。固定名稱與
+#   immutable 不能並存，這裡拿掉的是 immutable。見 CANARY-COMPLETE.md 2.2。
+#
+# 【拿掉 immutable 換來的代價，以及補回來的三條規則】設定不再是「一版一份、
+#   建立後永不變動」，所以 kubectl rollout undo 不再能回滾設定：它還原的是
+#   pod template（含當時的 config-hash annotation），但 ConfigMap 的內容已經
+#   是新的了 —— pod 帶著舊 annotation 重啟、掛到【新】設定，形成沒有任何錯誤
+#   訊息的 code/config 錯配。補回來的方式（CANARY-COMPLETE.md 2.2）：
+#     1. ConfigMap 與 Deployment 的改動【必須在同一個 commit】，回滾一律是
+#        git revert 那個 commit 之後重跑 apply，不是 rollout undo。
+#     2. kubectl rollout undo 列入禁止動作，跟 replicas: 0 並列（第 8 章）。
+#     3. pod template 的 config-hash annotation 由 scripts/sync-config-hash.sh
+#        依 data 的內容算出來回寫，內容變 → hash 變 → 觸發滾動更新。
+#        那是 US-009 的工作；在它完成之前，改了這份檔案的內容【不會】自動
+#        重啟 pod，要自己 kubectl rollout restart。
+#
+# 【這份與 11-configmap-green.yaml 的關係】除了 metadata.name 與 labels.track
+#   之外，data 區塊目前【逐字相同】，而且 scripts/validate.sh 有一條斷言在比對
+#   兩者的 data["application.yml"] 是不是一模一樣。讓兩色分歧是一個【刻意的
+#   動作】—— 可以分歧的 key 只有 CANARY-COMPLETE.md 3.5.1 列的那幾個
+#   （csp-policy、downstream/third-party base-url、logging.level）。真的要分歧時，
+#   連同那條斷言一起改成「只有那幾個 key 可以不同」，不要把斷言刪掉：下一輪發布時
+#   角色對調，新版那一色的 data 是從正式色整段複製過來再改的，差異越少越不容易錯。
 # =============================================================================
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  # 固定名稱，不帶版本號。21-deployment-canary.yaml 的
-  # volumes[config].configMap.name 認的是這個字串（不是檔名）。
-  # 把它寫成 ...-config-stable 不會有任何錯誤訊息 —— canary pod 會安靜地讀
-  # stable 的設定，於是「改 canary 的設定沒有生效」，而拆成兩份的意義也一起消失。
-  # validate.sh 會拿 Deployment 的 version label 推出它該掛哪一份來擋這件事。
-  name: pmc-epmmformquery-config-canary
+  # 固定名稱，不帶版本號。Deployment 的 volumes[config].configMap.name 認的是
+  # 這個字串（不是檔名），兩邊對不上時 kubelet 不會說「設定錯了」，而是讓 pod
+  # 卡在 ContainerCreating。validate.sh 會拿 Deployment 讀到的名字回頭對這一行。
+  name: pmc-epmmformquery-config-blue
   namespace: ea-pmc
   labels:
     app: pmc-epmmformquerygui
-    # 這一軌的識別。kubectl get cm -l track=canary 一眼看出 canary 掛的是哪一份，
-    # 而版本號現在只存在於 image tag。
-    track: canary
+    # 原本這裡是 config-version: "1.2.3"。名稱與 label 都不再帶版本號 ——
+    # 真正需要的維度是「這是哪一色的設定」：kubectl get cm -l track=blue
+    # 一眼就能確認 blue 掛的是哪一份，而版本號現在只存在於 image tag。
+    track: blue                # 必須等於掛它的 Deployment 的 pod template version label
 data:
   application.yml: |
     server:
@@ -193,9 +212,9 @@ data:
         hint-cookie-max-age-seconds: 2592000  # 30 天
         cookie-secure: true
 
-      # 下游服務位址。ConfigMap 拆成 -stable / -canary 兩份之後（US-008），
-      # canary 那份可以指到 canary 後端而完全不動 stable —— 那正是拆兩份才做得到
-      # 的事，見 3.5.1 與附錄 A。
+      # 下游服務位址。ConfigMap 每一色各一份（-blue / -green），部署新版的那一色
+      # 可以指到新版後端而完全不動正式色 —— 那正是拆兩份才做得到的事，
+      # 見 3.5.1 與附錄 A。
       downstream:
         base-url: ${DOWNSTREAM_API_URL:http://internal-api:8080}
       third-party:
@@ -232,8 +251,9 @@ data:
       # 一眼看得到「這個版本有這個功能、開關在哪」。
       #
       # 兩個開關都由 Deployment 的 env 決定，不要在這裡寫死：
-      #   APP_CANARY_ENABLED — 只有 21-deployment-canary.yaml 設 true
-      #   APP_TRACK          — 兩份 Deployment 各自設 stable / canary
+      #   APP_CANARY_ENABLED — 只有 21-deployment-green.yaml 設 true
+      #   APP_TRACK          — blue 設 stable、green 設 canary。這是 app 的 pilot 機制
+      #                        自己的角色名稱，不是顏色，不要改成 blue / green
       canary:
         enabled: ${APP_CANARY_ENABLED:false}
         track: ${APP_TRACK:stable}
