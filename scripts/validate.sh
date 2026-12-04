@@ -2422,7 +2422,7 @@ check "canary.sh runtime: promote/rollback/undo exit 1 without kubectl" canary_s
 #
 # 這個檢查在防什麼（CANARY-COMPLETE.md 附錄 B.3）：AuthorizationPolicy 的每一種
 # 壞法都【沒有症狀】—— 變寬的 policy 照樣「正常運作」，只是 namespace 內的任何
-# pod 又能繞過 gateway 與 cookie 閘門直接打任一色或 actuator。
+# pod 又能繞過 gateway 與 VS 的路由規則直接打任一色或 actuator。
 #   ap-selector：selector 要同時選到兩色的 pod template。只選到一色
 #     （例如加上 version）時，另一色沒被擋；選不到任何一色
 #     （labels 改了 selector 沒跟著改）時整份靜靜失效；拿掉 selector 則套用到整個
@@ -2584,7 +2584,7 @@ if (aspect === "ap-principals") {
   });
   if (seen.size > 1) {
     fail(apFile + ": principals 出現 " + seen.size + " 個不同的值：" + JSON.stringify([...seen]),
-      "  只能有 ingress gateway 那一個（B.3）。多一個就是多放行一個繞過 gateway 與 cookie 閘門的來源。");
+      "  只能有 ingress gateway 那一個（B.3）。多一個就是多放行一個繞過 gateway 與 VS 路由規則的來源。");
   }
   // BFF 自己的身分：從兩份 Deployment 推，推不出來就 FAIL（不 skip）
   for (const t of Object.values(tracks)) {

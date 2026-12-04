@@ -1518,7 +1518,7 @@ spec:
 ```
 
 > 這條 AuthorizationPolicy 擋掉「namespace 內其他 pod 直接呼叫 canary pod IP，
-> 繞過 cookie 閘門」的路徑。**先用 `mtls.mode: PERMISSIVE` 觀察一段時間**再切 STRICT，
+> 繞過 VirtualService 路由規則」的路徑。**先用 `mtls.mode: PERMISSIVE` 觀察一段時間**再切 STRICT，
 > 否則沒有 sidecar 的呼叫方會全部斷線。
 >
 > 這個環境的 gateway 跟 BFF 同在 `ea-pmc`、用 SA `default`，所以「namespace 內其他 pod」
