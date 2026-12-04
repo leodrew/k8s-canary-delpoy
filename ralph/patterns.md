@@ -8,7 +8,9 @@
 
 ## Codebase Patterns
 
-> 目前的 run 是 ralph/go-live-blockers（US-104～US-109）：把上線阻擋項落地到 canary-manual/track-a/。
+> 目前的 run 是 ralph/blue-green-routing（US-110～US-118）：track-a 改成 VS 驅動的分階段 blue/green。
+> spec 是 tasks/prd-blue-green-routing.md，第 1 節的「不要推翻的結論」要先讀。
+> US-110 之前的檔名與檢查都寫著 stable/canary；改名之後，以 manifest 為準。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
 > - 同一份 manifest 的多項斷言寫成一支 `XXX_SCRIPT` ＋ 第二個參數選 aspect、`for aspect in ...; do check ...`（見 [12] 的 `VS_SCRIPT`）；

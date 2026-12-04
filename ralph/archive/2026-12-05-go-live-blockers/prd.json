@@ -1,0 +1,115 @@
+{
+  "project": "track-a go-live blockers (dev/k8s)",
+  "branchName": "ralph/go-live-blockers",
+  "description": "把 2026-11-28 committee-vote 上線審查（FAIL 0/3）找到的 5 項上線阻擋項落地到 canary-manual/track-a。Spec: tasks/prd-go-live-blockers.md（第 3 節開頭的「共通驗收條件」適用每個故事；第 1 節列了審查中被推翻、不要照做的說法）。No ledger: 事實依據是 canary-manual/CANARY-COMPLETE.md（目標狀態的唯一真實來源；與 manifest 不一致時先改它，同一個 commit）。只做故事列出的改動；看到別的問題記進 progress.txt。",
+  "userStories": [
+    {
+      "id": "US-104",
+      "title": "VirtualService 落地 3.4 的三項【修正】並移除 mesh",
+      "description": "身為維運，我要正式流量的失敗 POST 不被重送、pilot 規則只作用在這支 app 的路徑，這樣上線後不會重複送單、也不會跨 app 劫持。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "base/03-virtualservice.yaml 所有 route 的 retryOn 是 \"reset,connect-failure,refused-stream\"（不含 5xx）",
+        "pilot-run 規則的同一個 match 物件裡同時有 cookie 條件與 uri: { prefix: /gui_epmmFormQuery }",
+        "primary 規則只剩 subset: stable 一個 destination（移除 weight: 0 的 canary）；default 規則有 timeout: 15s",
+        "gateways 移除 mesh、hosts 移除 pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local（使用者 2026-11-28 確認公司叢集的 VS 不用 mesh）；CANARY-COMPLETE.md 3.4 同步改寫並說明理由",
+        "斷言：retryOn 不含 5xx；pilot 的 uri.prefix 等於從 TRACK_A_CONFIGMAPS 的 data[application.yml] 推出的 context prefix（不寫死）；primary 無 canary destination；gateways 不含 mesh（FAIL 訊息指向 US-108 的 AuthorizationPolicy）",
+        "scripts/validate.sh 加了對應斷言（同一個 commit；新 == [n] == 區段放在「# 之後的檢查加在這裡」標記處；解析 YAML 不 grep；綁定欄位互相對照；推導來源查不到就 FAIL）",
+        "反向測過一次（改壞 → FAIL → 還原），結果寫進 progress.txt",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 104,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-105",
+      "title": "DestinationRule 的 affinity cookie 改名 epmm-affinity、TTL 對齊 session",
+      "description": "身為已登入的使用者，我要黏著 cookie 至少活得跟 session 一樣久，這樣 3 小時後不會被送到沒有我 session 的 pod 而被靜默登出。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "先改 CANARY-COMPLETE.md 3.3：ttl 10800s → 28800s，並補「TTL 短於 server.servlet.session.timeout 的後果」（使用者 2026-11-28 確認對齊 8h）",
+        "base/02-destinationrule.yaml：httpCookie.name = epmm-affinity、ttl: 28800s，註解說明為什麼不能叫 JSESSIONID、為什麼 TTL 要 ≥ session timeout",
+        "斷言：affinity 名稱 ≠ 每份 track-a ConfigMap 的 server.servlet.session.cookie.name 且 ≠ JSESSIONID",
+        "斷言：affinity ttl（秒）≥ 每份 track-a ConfigMap 的 server.servlet.session.timeout（支援 s/m/h/d 與純數字；解析不了 → FAIL）",
+        "反向測兩種：ttl 改回 10800s → FAIL；ConfigMap timeout 改 9h、DR 不動 → FAIL",
+        "scripts/validate.sh 加了對應斷言（同一個 commit；新 == [n] == 區段放在「# 之後的檢查加在這裡」標記處；解析 YAML 不 grep；綁定欄位互相對照；推導來源查不到就 FAIL）",
+        "反向測過一次（改壞 → FAIL → 還原），結果寫進 progress.txt",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 105,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-106",
+      "title": "新增 stable 的 PodDisruptionBudget（3.9）",
+      "description": "身為維運，我要 node drain 時至少留一個 stable pod，這樣維護節點不會變成全站停擺。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "新增 base/04-poddisruptionbudget.yaml，內容照 CANARY-COMPLETE.md 3.9（minAvailable: 1；selector app + version: stable），註解說明為什麼只保護 stable",
+        "斷言：PDB selector 是 stable Deployment pod template labels 的子集、不是 canary 的子集（從 TRACK_A_DEPLOYMENTS 讀）；minAvailable < stable replicas",
+        "反向測：selector 拿掉 version → FAIL；stable replicas 改 1 → FAIL",
+        "scripts/validate.sh 加了對應斷言（同一個 commit；新 == [n] == 區段放在「# 之後的檢查加在這裡」標記處；解析 YAML 不 grep；綁定欄位互相對照；推導來源查不到就 FAIL）",
+        "反向測過一次（改壞 → FAIL → 還原），結果寫進 progress.txt",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 106,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-107",
+      "title": "canary.sh 掛已被取代橫幅並停用 promote/rollback/undo",
+      "description": "身為維運，我要 repo 裡的腳本不會帶我做出 CANARY-COMPLETE 8.3 禁止的動作（US-010 的最小範圍版本）。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "canary-manual/scripts/canary.sh 開頭加「已被取代」橫幅（照 canary-manual/SOP.md 既有格式），指向 CANARY-COMPLETE.md 第 5、8 章",
+        "promote、rollback、undo 改成印出停用原因與該看的章節並 exit 1，不執行任何 kubectl；status/verify 照舊",
+        "deploy/cleanup 行為不改，但在 progress.txt 記下它們仍假設 US-008 之前的版本化 ConfigMap",
+        "斷言（排除註解行）：可執行行不含 rollout undo；cmd_promote/cmd_rollback/cmd_undo 函式本體內沒有 kubectl",
+        "CLAUDE.md「已知過時」裡 canary.sh 那條改寫成現況",
+        "scripts/validate.sh 加了對應斷言（同一個 commit；新 == [n] == 區段放在「# 之後的檢查加在這裡」標記處；解析 YAML 不 grep；綁定欄位互相對照；推導來源查不到就 FAIL）",
+        "反向測過一次（改壞 → FAIL → 還原），結果寫進 progress.txt",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 107,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-108",
+      "title": "PeerAuthentication（PERMISSIVE）＋ AuthorizationPolicy（只允許 ingress gateway）",
+      "description": "身為安全負責人，我要 namespace 內其他 pod 無法繞過 gateway 與 cookie 閘門直接打 canary pod 或 actuator。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "新增 base/05-peerauthentication.yaml：mtls.mode: PERMISSIVE，註解寫明切 STRICT 的條件",
+        "新增 base/06-authorizationpolicy.yaml：照 B.3，action: ALLOW，只允許 ingress gateway principal；gateway SA 名稱以使用者提供的實際值為準（PRD Open Question 1），拿到前本故事維持 passes: false 並把缺的資訊寫進 notes",
+        "apiVersion security.istio.io/v1，註解寫明 Istio < 1.22 改 v1beta1",
+        "斷言：AP selector 同時選得到 stable 與 canary 的 pod template；principals 無 *；VS gateways 含 mesh 則 FAIL；PeerAuthentication mode 不得是 DISABLE",
+        "CANARY-COMPLETE.md 4.1 前置檢查補一條：apply 前確認 gateway 的 SA 名稱",
+        "scripts/validate.sh 加了對應斷言（同一個 commit；新 == [n] == 區段放在「# 之後的檢查加在這裡」標記處；解析 YAML 不 grep；綁定欄位互相對照；推導來源查不到就 FAIL）",
+        "反向測過一次（改壞 → FAIL → 還原），結果寫進 progress.txt",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 108,
+      "passes": true,
+      "notes": "USER ANSWERED 2026-11-29 (PRD Open Questions 1 + 2 closed): the ingress gateway runs in namespace ea-pmc (same namespace as the BFF) with ServiceAccount `default`; trust domain cluster.local (nothing says otherwise — keep the 4.1 (5) check command). Nothing other than that gateway calls pmc-epmmformquerygui-svc directly.\nImplementation so far: 4ae2e8c feat, 74ce607 + a15285e fix (code-review 2 rounds done); committee NOT run yet.\nNEXT ITERATION (finish the story, do not redo it):\n1. 06-authorizationpolicy.yaml: principal -> \"cluster.local/ns/ea-pmc/sa/default\"; drop the \"!!! 還沒確認 !!!\" comments; add to the header that any other ea-pmc pod running as SA `default` has the same identity and is NOT distinguishable from the gateway — the AP effectively blocks callers from other namespaces and from the BFF's own SA, nothing finer.\n2. CANARY-COMPLETE.md: B.3 YAML principal and the 4.1 (5) wording to match (gateway may live in the app namespace).\n3. validate.sh [16] ap-principals: replace \"principal namespace != BFF namespace\" with \"principal != the BFF's own identity\", derived (not pinned) from TRACK_A_DEPLOYMENTS spec.template.spec.serviceAccountName + metadata.namespace → cluster.local/ns/<ns>/sa/<sa>. Keep: single distinct principal, no wildcard, no namespaces-only source. Reverse-test: principal = cluster.local/ns/ea-pmc/sa/pmc-epmmformquerygui → FAIL; \"*\" → FAIL; restore → PASS.\n4. Root CLAUDE.md: remove the \"06 的 gateway principal 還是 B.3 的預設值\" bullet (and any \"don't apply base/\" wording tied to it).\n5. validate.sh exit 0 → commit `fix: US-108 - use confirmed ea-pmc gateway principal` → code-review from BASE a15285e → committee-vote from BASE 22a6719 → pass.\nNOT DECIDED — do not change in this story: 03-virtualservice.yaml still references gateway `istio-system/my-gateway`, but the user's gateway is in ea-pmc. Record it in progress.txt as an open question for the user.\nOpen judgement calls from review round 2 (unchanged, optional): (a) assert no pod template sets sidecar.istio.io/rewriteAppHTTPProbers: \"false\"; (b) loadKind(..., null) sentinel — nit."
+    },
+    {
+      "id": "US-109",
+      "title": "retro 並更新 CLAUDE.md",
+      "description": "身為下一個在這個 repo 工作的人（或代理），我要這次 run 學到的東西寫進 CLAUDE.md。",
+      "ledgerIds": [],
+      "acceptanceCriteria": [
+        "執行 retro skill，回顧寫進 tasks/retro-go-live-blockers.md",
+        "CLAUDE.md：「已知過時」的 track-a/base 四項【修正】與 3.9 PDB 那條改寫成現況；「目前的 run」改成 ralph/go-live-blockers（spec tasks/prd-go-live-blockers.md），上一個 run 封存在 ralph/archive/2026-11-28-guide-explainers/",
+        "CLAUDE.md 的改動是獨立 commit（docs: US-109 - retro and CLAUDE.md update），再用 code-review skill（不是 inline）跑一次，有發現就修並從同一個 BASE 再 review，乾淨才 pass",
+        "bash scripts/validate.sh exits 0"
+      ],
+      "priority": 109,
+      "passes": true,
+      "notes": ""
+    }
+  ]
+}
