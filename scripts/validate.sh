@@ -1672,8 +1672,9 @@ done
 #        這支 app 的新版色（跨 app 劫持）；後者更糟，等於把打到這支 app 的
 #        正式流量整包送進新版色。
 #     3. 顏色指錯（aspect colors）。正式色＝default 規則的 subset：primary 要只有
-#        正式色一個 destination、pilot-run 要指到另一色、x-app-track 的值要等於
-#        該規則的 subset —— 錯了的話驗收的唯一訊號會說謊。
+#        正式色一個 destination、每個 destination 的 subset 都要是某份 Deployment 的
+#        顏色（否則 503）、x-app-track 的值要等於該規則的 subset —— 錯了的話驗收的
+#        唯一訊號會說謊。
 #     4. gateways 加回 mesh。使用者 2026-11-28 確認公司叢集的 VS 不綁 mesh；
 #        內部呼叫改由 US-108 的 AuthorizationPolicy 擋在門外（403；跟 gateway 同用
 #        SA default 的 ea-pmc pod 除外，見 06 檔頭）。只把 mesh 加回來、不改 AP，
@@ -1828,10 +1829,34 @@ if (aspect === "colors") {
     console.error("  也會被貼上同一個 x-app-track，驗證訊號就開始說謊。見 3.4。");
     failed = true;
   }
+  // 合法的顏色＝Deployment 的 pod template version label（這個 aspect 的其餘參數是 Deployment 檔）。
+  // [13b] 再保證 DR 的 subset 集合等於它，所以這裡過了就代表 VS 指到的 subset 存在。
+  const colors = [];
+  for (const f of cmFiles) {
+    for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+      const l = d.kind === "Deployment" && d.spec && d.spec.template && d.spec.template.metadata
+        && d.spec.template.metadata.labels;
+      if (l && l.version) colors.push(l.version);
+    }
+  }
+  if (colors.length === 0) {
+    console.error("讀不到任何 Deployment 的 version label，VS 的 subset 無從對照。");
+    process.exit(1);
+  }
+  for (const h of http) {
+    for (const r of (h && h.route) || []) {
+      const to = r && r.destination && r.destination.subset;
+      if (!colors.includes(to)) {
+        console.error(vsFile + ": 規則 " + (h.name || "無名") + " 指到 subset " + JSON.stringify(to) + "，不是任何一色（" + colors.join("／") + "）");
+        console.error("  沒有 pod 的 subset：比對到這條規則的請求全部 503。");
+        failed = true;
+      }
+    }
+  }
+  // pilot-run 平常指另一色；8.1 的緊急回滾會把它指回正式色，所以這裡不要求兩者不同。
   const pilot = subsetsOf("pilot-run");
-  if (pilot.length !== 1 || !pilot[0] || pilot[0] === official) {
-    console.error(vsFile + ": pilot-run 規則要剛好指到【另一色】（不是正式色 " + official + "），實際: " + JSON.stringify(pilot));
-    console.error("  指到正式色的話 pilot 使用者驗到的是舊版，而且畫面看起來一切正常。");
+  if (pilot.length !== 1) {
+    console.error(vsFile + ": pilot-run 規則要剛好一個 destination，實際: " + JSON.stringify(pilot));
     failed = true;
   }
   // x-app-track 是驗收唯一看得到的證據，值要等於那條規則真正送去的 subset
@@ -1918,10 +1943,12 @@ console.error("VS_SCRIPT: 不認得的 aspect " + aspect);
 process.exit(2);
 '
 
-for aspect in retry pilot-prefix colors default-timeout no-mesh; do
+for aspect in retry pilot-prefix default-timeout no-mesh; do
   check "virtualservice $aspect" \
     node -e "$VS_SCRIPT" "$TRACK_A_VS" "$aspect" "${TRACK_A_CONFIGMAPS[@]}"
 done
+check "virtualservice colors" \
+  node -e "$VS_SCRIPT" "$TRACK_A_VS" colors "${TRACK_A_DEPLOYMENTS[@]}"
 
 # =============================================================================
 # [13] DestinationRule 的親和 cookie：名字不撞 app、TTL 不短於 session（US-105）

@@ -1118,7 +1118,7 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster re
 | # | 手段 | 生效速度 | 對 cookie 持有者 | 什麼時候用 |
 |---|---|---|---|---|
 | 1 | `APP_CANARY_ENABLED=false` + image 改回 stable 版 | 下一次頁面導航 | **乾淨排空，零 503** | **預設做法** |
-| 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue` | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
+| 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue`（`x-app-track` 一起改成 `blue`） | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
 | 3 | `replicas → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不要用**：兩色 `replicas` 固定相等且 ≥ 2（3.7） |
 
 ### 8.2 為什麼 `replicas: 0` 是 outage 不是不方便
