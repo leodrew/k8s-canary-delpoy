@@ -80,3 +80,15 @@ Started: (not yet run)
 - 範圍外未改：k8s-ecosystem-guide.md（約 4314、5025、5052 行）與 bffautocanarydesign.md、已被取代的文件仍指向 base/03-virtualservice.yaml。
   工作目錄原有的 skills-lock.json 改動與 .claude/skills/security-audit/ 不是本故事的，沒有 commit。
 ---
+
+## 2026-12-05 - US-114
+- CANARY-COMPLETE.md 3.4 改寫：階段表、規則命名規則、「休息」與「階段 1」完整 VS 範本（blue 正式、green 新色）、pin 新色的理由、Set-Cookie 只能 add、cookie 屬性表。
+- validate.sh 新檢查 [17]（manifest ＋ 3.4 範本兩個 aspect）；toSeconds／SPRING 抽成 SPRING_DURATION_JS 供 [13]、[17] 共用。階段 2／2.9 認得出但一律 FAIL（不變式留給 US-115）。manifest 未改（仍是休息）。
+- Files: canary-manual/CANARY-COMPLETE.md, scripts/validate.sh, ralph/patterns.md
+- 反向測（暫存副本）：拿掉 pin 新色、add 改 set、SameSite=Strict、Max-Age=3600、param 指向正式色（dest 與 query 值）、整組換成 to-<正式色>、pin 指向正式色、regex 無邊界／多一個 alternative／分隔符放寬、match 缺 uri 或多 headers、subset 不存在、Path 錯、缺 HttpOnly、休息狀態發 Set-Cookie、規則順序對調、階段 2、retryOn 5xx、port 9999、缺 timeout、x-app-track 錯、request.set cookie；範本端 Strict、缺階段 1、gateways 漂移、fence 沒標 yaml、retryOn 5xx —— 全部 FAIL。階段 1 範本當 manifest 時 [12] 各 aspect 也 PASS。
+- Review round 1：Standards —— 範本沒對目標值（retry／port／x-app-track／timeout）、3.4 regex 邊界說明寫錯、數個 smell；Spec —— regex 只靠樣本可繞過、範本不受 retry／port 約束、request.set cookie 放行、同一處說明錯誤。修：regex 要求固定形式、各規則對照 manifest、禁 headers.request、改寫說明。
+- Review round 2：兩軸都沒有 hard violation／缺漏，只剩判斷題，收。
+- Committee: COMMITTEE: PASS (3/3 approve, 0 vetoes)。
+- 未處理的 nit／觀察：3.4「修正的理由」沒有自己的小標；3.4 說 [12] 也靠 name 判斷階段（其實 [12] 只定位規則）；[17] 不看 spec.exportTo／spec.tls；epmm-track 只在 ?track= 時重發，連續操作超過 Max-Age 仍會換色（同 3.3 的親和 cookie 殘餘風險，US-115／116 可補一句）；Istio proto 說 add「will create a comma-separated list of values」，上線到階段 1 要照 3.4 用 curl -i 確認兩個 set-cookie 各自完整。
+- Learnings: 見 patterns.md（[17] 的結構、US-115 要處理 primary 相依、heredoc 反斜線減半）。
+---

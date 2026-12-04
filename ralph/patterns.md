@@ -13,7 +13,8 @@
 > US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
 > （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。
 > app 層 pilot 名單已停用（US-112，[12b]）：VS 只剩 primary／default；CANARY-COMPLETE.md 第 5～8 章的舊流程待 US-116 改寫。
-> US-114 的 classifier 要連 match 裡多出來的條件一起看（uri-prefix 只看 `uri.prefix`，primary 多加 `headers` 會過）。
+> [17]（US-114）：階段靠規則 name 序列判斷；每條規則的 match／headers 是白名單，timeout／retries／port 對照 manifest 的
+> `primary`／`default`，pin regex 要等於固定形式，3.4 的每個 yaml 區塊都要是完整 VS 且能歸類。階段 2／2.9 目前一律 FAIL。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
@@ -181,10 +182,13 @@
 - `GUIDE_FENCE_JS` 包在 bash 單引號裡，在裡面加註解不能出現 ASCII 單引號。
 - 用 node 腳本改 guide 時，要寫進檔案的反斜線（如 ``）會在跳脫層裡消失（實測留下空的 ``）；改完 grep／印出該處確認，必要時用 `String.fromCharCode(92)`。
 - 用 node 寫 ASCII 圖時，行首的 `` 會在跳脫層消失（US-097 實測）；用 `String.fromCharCode(92)` 組，並用 node 量寬度（CJK／全形算 2）確認各行等寬、行數符合驗收條件，否則 review 兩軸都會抓。
+- Bash 工具傳入的 heredoc 裡，連續反斜線可能被減半（US-114：要寫進檔案的 `s` 變成 `s`）。寫完一定 grep 確認，或用 Edit／`String.fromCharCode(92)`。
 - Bash 工具裡不要在 heredoc 前面留 `cat > /dev/null;` 之類讀 stdin 的指令 —— 會卡到 timeout。
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
+- US-115：拿掉 [17] 的「不變式尚未實作」擋板與 3.4 階段表下的「還沒寫」附註。階段 2 的 VS 沒有 `primary`：[17] 的 `ref`
+  與 [12]（uri-prefix／retry／colors／default-timeout 都 `rule("primary")`）要改取得到的規則，3.4「timeout／retries 對照」一併調整。
 - US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色
   （注意兩色 `APP_TRACK` 都是 `stable`，ping／UserInfo 回的 track 分不出顏色）；4.1 (3) 預檢註解仍拿「cookie 比對（L7）」當理由；
   `canary.sh` 停用訊息仍提 `APP_CANARY_ENABLED` 排空流程；
