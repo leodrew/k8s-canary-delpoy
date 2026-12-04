@@ -65,3 +65,18 @@ Started: (not yet run)
 - COMMITTEE: PASS (3/3 approve, 0 vetoes)
 - Nit（不改）：[12b] 名單掃描只看 track-a 的 *.yaml（.yml／.json 掃不到）；validate.sh 約 284 行 cookie-path 退回 "/" 的註解不實（故事前就有）；3.8 沒提兩色 APP_TRACK=stable 之後 ping／UserInfo 分不出顏色；手冊 4.1 (3) 註解仍提 cookie 比對（US-116）；根目錄 CLAUDE.md repo 地圖過時（US-118）。後續故事相關的已寫進 patterns.md。
 ---
+## 2026-12-05 - US-113
+- VirtualService 從 base/03-virtualservice.yaml 搬到 release/30-virtualservice.yaml，改成「休息」狀態：primary 只有一條
+  uri.prefix: /gui_epmmFormQuery（原本是 prefix 帶斜線＋exact 兩條）→ blue，default → blue；timeout／retryOn／x-app-track／gateways 不變。
+- Files: CANARY-COMPLETE.md（第 1、2 章、3.4、4.2、4.4、8.1 路徑）、base/06 註解、scripts/validate.sh（[12] 新路徑、uri-prefix、
+  layer、primary 要有 retries）、根目錄 CLAUDE.md（分層與路徑）。
+- 4.4 一次性遷移的第 1 步改成逐檔 apply CM＋Deployment：搬家後 apply -f release/ 會在 DR 還沒有 blue subset 時套上 VS → 503。
+- 反向測（repo 內暫存副本）：base/ 放 VS 副本 → FAIL；release/ 多一個 VS 檔、同檔兩份、黏在 Deployment 檔尾 → FAIL；
+  VS 檔名排到 workload 之前 → FAIL；uri.prefix 加回斜線、改成 exact → FAIL；拿掉 primary 的 retries → FAIL。
+- Review round 1：Standards 0 硬違規（[12] 檔頭沒列新斷言、depFiles 命名、CLAUDE.md「track-a/base」措辭）；
+  Spec 1 個可繞過（第二份 VS）。全部修掉（fix commit）。Round 2：兩軸皆無發現。
+- Committee: COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nits（未修）：4.4 回滾段沒說 pipeline 要暫停到 revert 之後（記給 US-116）；
+  uri-prefix 不擋 primary match 多加 headers 條件（US-114 classifier 要考慮）；CLAUDE.md 該條兩個括號連在一起。
+- 範圍外未改：k8s-ecosystem-guide.md（約 4314、5025、5052 行）與 bffautocanarydesign.md、已被取代的文件仍指向 base/03-virtualservice.yaml。
+  工作目錄原有的 skills-lock.json 改動與 .claude/skills/security-audit/ 不是本故事的，沒有 commit。
+---
