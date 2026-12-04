@@ -783,7 +783,9 @@ istioctl -n $NS proxy-config endpoint deploy/pmc-epmmformquerygui-blue \
   [make-before-break](https://istio.io/latest/docs/ops/best-practices/traffic-management/#avoid-503-errors-while-reconfiguring-service-routes)
   順序是：先加 subset、再改 VS、最後才拿掉舊 subset。
 
-前置：沒有進行中的 pilot（舊 canary 上沒有人）；`blue` 的 image **等於現行 stable 的 image**
+前置：**pilot 名單是空的，而且清空已超過 8 小時**（`canary=always` cookie 的 Max-Age）——
+否則手上還有 cookie 的人在第 3 步之後會被送進 `green`，回滾時則會被送進舊的 canary subset，
+那裡若是 0 個 pod 就是 `503 UH`（8.2）。`blue` 的 image **等於現行 stable 的 image**
 （`green` 也先用同一版）。**已知代價：** session 在 pod 記憶體，使用者從舊 pod 換到 `blue` 時要重新登入一次，
 挑離峰時段做。
 
@@ -818,7 +820,20 @@ curl -sS -o /dev/null -D - https://myapp.example.com/gui_epmmFormQuery/ | grep -
 kubectl apply -f track-a/base/
 ```
 
-到第 5 步為止，回滾是 `git revert` 後照**同樣的 make-before-break 順序**套回去（舊 Deployment 還在）。
+**回滾（只在第 6 步之前可行，舊 Deployment 與 ConfigMap 還在叢集裡）。** 順序同樣是先加 subset、
+再改 VS、最後拿掉多的 subset；舊的 DR／VS 從遷移前的 commit 取出，**不要** apply 舊的 `release/`：
+
+```bash
+OLD=<遷移前的 commit>
+# a. 再套一次第 2 步的四個 subset 暫時 DR（第 5 步之後舊 subset 已經不在了）
+kubectl apply -f /tmp/dr-migration.yaml
+# b. 等設定推到 gateway 之後，VS 指回舊 subset
+git show $OLD:canary-manual/track-a/base/03-virtualservice.yaml | kubectl apply -f -
+# c. 確認 x-app-track: stable 之後，DR 回到舊版
+git show $OLD:canary-manual/track-a/base/02-destinationrule.yaml | kubectl apply -f -
+```
+
+確定回滾了，再 `git revert` 讓 repo 跟叢集一致。
 
 ```bash
 # 6. 確認一切正常之後，刪掉改名前的物件。這一步需要有 delete 權限的人（CD 只能 apply），刪了不能復原
@@ -891,15 +906,15 @@ kubectl -n ea-pmc logs -l version=green -c app | grep 'canary EVICT_TO_STABLE'
 
 ### 步驟 4a【改動】簽核通過 → promote
 
-> **promote 不是「stable 換 image、canary 縮到 0」那麼簡單。**
+> **promote 不是「stable 換 image、canary 縮到 0」。**
 > 縮到 0 會讓還握著 cookie 的人吃 503 —— 跟「canary 不通過」那條路徑是同一個坑。
-> 正確的順序是**先讓 canary 變成無害，排空之後才縮**。
+> 正確做法是**讓 canary 變成無害**，兩色的 `replicas` 都不動（3.7）。
 
 **第 1 個 commit —— promote：**
 
 1. 把 `11-configmap-green.yaml` 的 `data:` 整段複製進 `10-configmap-blue.yaml`
 2. `20-deployment-blue.yaml` 的 `image` 改成 `1.3.0`
-3. `21-deployment-green.yaml` 的 `APP_CANARY_ENABLED` 改成 `"false"`，**`replicas` 維持 1**
+3. `21-deployment-green.yaml` 的 `APP_CANARY_ENABLED` 改成 `"false"`，**`replicas` 維持 2**
 4. `./scripts/sync-config-hash.sh`
 5. commit → apply
 
@@ -1096,7 +1111,7 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster re
 |---|---|---|---|---|
 | 1 | `APP_CANARY_ENABLED=false` + image 改回 stable 版 | 下一次頁面導航 | **乾淨排空，零 503** | **預設做法** |
 | 2 | `base/03-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue` | 瞬間 | 立刻全部回 stable | 緊急（需要 `base/` 的單獨 stage 與額外簽核） |
-| 3 | `replicas: 1 → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不可單獨使用**，只能在確認排空後收尾 |
+| 3 | `replicas → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不要用**：兩色 `replicas` 固定相等且 ≥ 2（3.7） |
 
 ### 8.2 為什麼 `replicas: 0` 是 outage 不是不方便
 
@@ -1120,14 +1135,14 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster re
   2. volumes[config]       → 已經是固定名稱，不用動
   3. 11-configmap-green.yaml 的 data → 複製 stable 那份回來
   4. APP_CANARY_ENABLED    → "false"
-  5. replicas              → 【維持 1】
+  5. replicas              → 【維持 2】
   6. ./scripts/sync-config-hash.sh
   → 同一個 commit → apply
 ```
 
 效果：canary pod 還在跑，但跑的是「好的程式碼」。使用者不會 503，
 `CanaryEvictionFilter` 看到 `enabled=false`，下一次導航就清 cookie + 302 回 stable。
-**一次導航就排空。** 排空確認之後（第 5 章步驟 4a 的指令），才把 `replicas` 改回 0。
+**一次導航就排空。** 排空確認（第 5 章步驟 4a 的指令）之後也不縮容（3.7）。
 
 ### 8.3 【絕對不要做】
 

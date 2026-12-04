@@ -107,7 +107,7 @@ echo
 # canary-manual/track-a 與 track-b 底下每一個 *.yaml 都必須能被 js-yaml 解析。
 #
 # 這裡用 find 動態列出檔案、而不是寫死清單，是為了讓之後新增的 manifest
-# （例如 US-008 會加出來的 11-configmap-green.yaml）自動被納入檢查，
+# （例如 11-configmap-green.yaml）自動被納入檢查，
 # 不需要有人記得回來更新這支腳本。
 #
 # js-yaml CLI 本身支援多文件（--- 分隔）的 YAML，track-b/base 底下有幾個
@@ -418,7 +418,7 @@ BOTH_TRACK_CONFIGMAPS=(
 # 檢查名稱要帶上 track，不能只用 basename。US-008 把 track-a 那份改名成
 # 10-configmap-blue.yaml 之後檔名不再撞（track-b 那份還叫 10-configmap-1.2.3.yaml），
 # 但「哪一軌」仍然是讀 FAIL 訊息時第一個要知道的事，而且 track-b 哪天照附錄 C
-# 補齊、跟著改名成 -stable 的話就又撞回去了。這個 helper 把 track 名字帶出來：
+# 補齊、跟著改名成 -blue 的話就又撞回去了。這個 helper 把 track 名字帶出來：
 #   canary-manual/track-a/release/10-configmap-blue.yaml → track-a/10-configmap-blue.yaml
 cm_label() {
   printf '%s/%s' "$(basename "$(dirname "$(dirname "$1")")")" "$(basename "$1")"
@@ -2129,105 +2129,6 @@ for aspect in cookie-name ttl; do
 done
 
 # =============================================================================
-# [13b] blue / green 兩色對稱（US-110，CANARY-COMPLETE.md 第 2 章、3.3、3.7）
-#
-# 這個檢查在防什麼：
-#   replicas  任何一色都可能是正式色。某一色被縮成 1（或兩色不相等）在它閒置時
-#             完全沒有症狀，等 VS 把正式流量切過去才發現容量減半／整色單點。
-#   colors    「顏色」綁在四個地方：Deployment 的名稱、metadata label、selector、
-#             pod template 的 version label，以及 DR 的 subset 名稱與 labels。DR 的
-#             subset 對不上任何 pod → 空 subset → 503 UH；多一個沒有 pod 的 subset
-#             （例如改名前的 canary 復活）則是任何人把 VS 指過去就 503。
-# 顏色集合不寫死，從 TRACK_A_DEPLOYMENTS 讀；讀不到就 FAIL。
-echo "== [13b] blue / green 兩色對稱：replicas 相等且 >= 2、DR subset 等於 version label 集合 =="
-
-COLOR_SYMMETRY_SCRIPT='
-const fs = require("fs"), y = require("js-yaml");
-const [drFile, aspect, ...depFiles] = process.argv.slice(1);
-let failed = false;
-function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
-const deps = [];
-for (const f of depFiles) {
-  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
-    if (d.kind === "Deployment") deps.push({ f, d });
-  }
-}
-if (deps.length !== 2) {
-  console.error("TRACK_A_DEPLOYMENTS 裡有 " + deps.length + " 個 Deployment，應該剛好 2 個（兩色各一）。");
-  process.exit(1);
-}
-const colorOf = x => {
-  const l = x.d.spec && x.d.spec.template && x.d.spec.template.metadata && x.d.spec.template.metadata.labels;
-  return l && l.version;
-};
-
-if (aspect === "replicas") {
-  for (const x of deps) {
-    const r = x.d.spec && x.d.spec.replicas;
-    if (!Number.isInteger(r) || r < 2) {
-      fail(x.f + ": spec.replicas = " + JSON.stringify(r) + "，兩色都要明寫整數且 >= 2。",
-        "  任何一色都可能是正式色：0 或 1 的那一色一旦接手正式流量就是中斷或單點（3.7）。");
-    }
-  }
-  const [a, b] = deps;
-  if (!failed && a.d.spec.replicas !== b.d.spec.replicas) {
-    fail("兩色的 replicas 不相等：" + a.f + " = " + a.d.spec.replicas + "，" + b.f + " = " + b.d.spec.replicas,
-      "  兩份規格要對稱；切換時不應該同時改容量（3.7）。");
-  }
-  process.exit(failed ? 1 : 0);
-}
-
-if (aspect === "colors") {
-  for (const x of deps) {
-    const v = colorOf(x);
-    if (typeof v !== "string" || !v) { fail(x.f + ": pod template 沒有 version label，推不出它是哪一色。"); continue; }
-    const name = x.d.metadata && x.d.metadata.name;
-    if (typeof name !== "string" || !name.endsWith("-" + v)) {
-      fail(x.f + ": metadata.name = " + JSON.stringify(name) + " 沒有以 -" + v + "（pod template version label）結尾。");
-    }
-    const top = x.d.metadata && x.d.metadata.labels && x.d.metadata.labels.version;
-    const sel = x.d.spec.selector && x.d.spec.selector.matchLabels && x.d.spec.selector.matchLabels.version;
-    if (top !== v || sel !== v) {
-      fail(x.f + ": version label 三處不一致：metadata " + JSON.stringify(top) + "、selector "
-        + JSON.stringify(sel) + "、pod template " + JSON.stringify(v));
-    }
-    for (const t of x.d.spec.template.spec.topologySpreadConstraints || []) {
-      const tv = t.labelSelector && t.labelSelector.matchLabels && t.labelSelector.matchLabels.version;
-      if (tv !== undefined && tv !== v) {
-        fail(x.f + ": topologySpreadConstraints 選的是 version " + JSON.stringify(tv) + "，不是自己的 " + v);
-      }
-    }
-  }
-  if (failed) process.exit(1);
-  const colors = deps.map(colorOf).sort();
-  if (colors[0] === colors[1]) fail("兩份 Deployment 的 version label 相同（" + colors[0] + "）。");
-  const dr = y.loadAll(fs.readFileSync(drFile, "utf8")).filter(Boolean).find(d => d.kind === "DestinationRule");
-  const subsets = (dr && dr.spec && dr.spec.subsets) || [];
-  const names = subsets.map(s => s && s.name).sort();
-  if (JSON.stringify(names) !== JSON.stringify(colors)) {
-    fail(drFile + ": subset 名稱集合 " + JSON.stringify(names) + " 不等於兩份 Deployment 的 version label 集合 " + JSON.stringify(colors),
-      "  沒有對應 pod 的 subset 是空的 → VS 指過去就 503 UH；少一個 subset 則那一色接不到流量。");
-  }
-  for (const s of subsets) {
-    const v = s && s.labels && s.labels.version;
-    if (v !== (s && s.name)) {
-      fail(drFile + ": subset " + JSON.stringify(s && s.name) + " 的 labels.version = " + JSON.stringify(v) + "，要跟 subset 名稱相同。",
-        "  名稱是 blue、選到 green 的 pod：VS 以為切到某一色，實際流量去了另一色。");
-    }
-  }
-  process.exit(failed ? 1 : 0);
-}
-
-console.error("COLOR_SYMMETRY_SCRIPT: 不認得的 aspect " + aspect);
-process.exit(2);
-'
-
-for aspect in replicas colors; do
-  check "blue-green symmetry $aspect" \
-    node -e "$COLOR_SYMMETRY_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
-done
-
-# =============================================================================
 # 檢查 14：PodDisruptionBudget 保護正式色，而且 drain 得動（US-106／US-110，CANARY-COMPLETE.md 3.9）
 # =============================================================================
 # 這個檢查在防什麼：PDB 的幾種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
@@ -2778,6 +2679,105 @@ process.exit(2);
 for aspect in ap-selector ap-principals vs-no-mesh pa-mode; do
   check "authz $aspect" \
     node -e "$AUTHZ_SCRIPT" "$TRACK_A_PA" "$TRACK_A_AP" "$TRACK_A_VS" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
+done
+
+# =============================================================================
+# [13b] blue / green 兩色對稱（US-110，CANARY-COMPLETE.md 第 2 章、3.3、3.7）
+#
+# 這個檢查在防什麼：
+#   replicas  任何一色都可能是正式色。某一色被縮成 1（或兩色不相等）在它閒置時
+#             完全沒有症狀，等 VS 把正式流量切過去才發現容量減半／整色單點。
+#   colors    「顏色」綁在四個地方：Deployment 的名稱、metadata label、selector、
+#             pod template 的 version label，以及 DR 的 subset 名稱與 labels。DR 的
+#             subset 對不上任何 pod → 空 subset → 503 UH；多一個沒有 pod 的 subset
+#             （例如改名前的 canary 復活）則是任何人把 VS 指過去就 503。
+# 顏色集合不寫死，從 TRACK_A_DEPLOYMENTS 讀；讀不到就 FAIL。
+echo "== [13b] blue / green 兩色對稱：replicas 相等且 >= 2、DR subset 等於 version label 集合 =="
+
+COLOR_SYMMETRY_SCRIPT='
+const fs = require("fs"), y = require("js-yaml");
+const [drFile, aspect, ...depFiles] = process.argv.slice(1);
+let failed = false;
+function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
+const deps = [];
+for (const f of depFiles) {
+  for (const d of y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean)) {
+    if (d.kind === "Deployment") deps.push({ f, d });
+  }
+}
+if (deps.length !== 2) {
+  console.error("TRACK_A_DEPLOYMENTS 裡有 " + deps.length + " 個 Deployment，應該剛好 2 個（兩色各一）。");
+  process.exit(1);
+}
+const colorOf = x => {
+  const l = x.d.spec && x.d.spec.template && x.d.spec.template.metadata && x.d.spec.template.metadata.labels;
+  return l && l.version;
+};
+
+if (aspect === "replicas") {
+  for (const x of deps) {
+    const r = x.d.spec && x.d.spec.replicas;
+    if (!Number.isInteger(r) || r < 2) {
+      fail(x.f + ": spec.replicas = " + JSON.stringify(r) + "，兩色都要明寫整數且 >= 2。",
+        "  任何一色都可能是正式色：0 或 1 的那一色一旦接手正式流量就是中斷或單點（3.7）。");
+    }
+  }
+  const [a, b] = deps;
+  if (!failed && a.d.spec.replicas !== b.d.spec.replicas) {
+    fail("兩色的 replicas 不相等：" + a.f + " = " + a.d.spec.replicas + "，" + b.f + " = " + b.d.spec.replicas,
+      "  兩份規格要對稱；切換時不應該同時改容量（3.7）。");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (aspect === "colors") {
+  for (const x of deps) {
+    const v = colorOf(x);
+    if (typeof v !== "string" || !v) { fail(x.f + ": pod template 沒有 version label，推不出它是哪一色。"); continue; }
+    const name = x.d.metadata && x.d.metadata.name;
+    if (typeof name !== "string" || !name.endsWith("-" + v)) {
+      fail(x.f + ": metadata.name = " + JSON.stringify(name) + " 沒有以 -" + v + "（pod template version label）結尾。");
+    }
+    const top = x.d.metadata && x.d.metadata.labels && x.d.metadata.labels.version;
+    const sel = x.d.spec.selector && x.d.spec.selector.matchLabels && x.d.spec.selector.matchLabels.version;
+    if (top !== v || sel !== v) {
+      fail(x.f + ": version label 三處不一致：metadata " + JSON.stringify(top) + "、selector "
+        + JSON.stringify(sel) + "、pod template " + JSON.stringify(v));
+    }
+    for (const t of x.d.spec.template.spec.topologySpreadConstraints || []) {
+      const tv = t.labelSelector && t.labelSelector.matchLabels && t.labelSelector.matchLabels.version;
+      if (tv !== undefined && tv !== v) {
+        fail(x.f + ": topologySpreadConstraints 選的是 version " + JSON.stringify(tv) + "，不是自己的 " + v);
+      }
+    }
+  }
+  if (failed) process.exit(1);
+  const colors = deps.map(colorOf).sort();
+  if (colors[0] === colors[1]) fail("兩份 Deployment 的 version label 相同（" + colors[0] + "）。");
+  const dr = y.loadAll(fs.readFileSync(drFile, "utf8")).filter(Boolean).find(d => d.kind === "DestinationRule");
+  const subsets = (dr && dr.spec && dr.spec.subsets) || [];
+  const names = subsets.map(s => s && s.name).sort();
+  if (JSON.stringify(names) !== JSON.stringify(colors)) {
+    fail(drFile + ": subset 名稱集合 " + JSON.stringify(names) + " 不等於兩份 Deployment 的 version label 集合 " + JSON.stringify(colors),
+      "  沒有對應 pod 的 subset 是空的 → VS 指過去就 503 UH；少一個 subset 則那一色接不到流量。");
+  }
+  for (const s of subsets) {
+    const v = s && s.labels && s.labels.version;
+    if (v !== (s && s.name)) {
+      fail(drFile + ": subset " + JSON.stringify(s && s.name) + " 的 labels.version = " + JSON.stringify(v) + "，要跟 subset 名稱相同。",
+        "  名稱是 blue、選到 green 的 pod：VS 以為切到某一色，實際流量去了另一色。");
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+console.error("COLOR_SYMMETRY_SCRIPT: 不認得的 aspect " + aspect);
+process.exit(2);
+'
+
+for aspect in replicas colors; do
+  check "blue-green symmetry $aspect" \
+    node -e "$COLOR_SYMMETRY_SCRIPT" "$TRACK_A_DR" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}"
 done
 
 # --- 總結 --------------------------------------------------------------------

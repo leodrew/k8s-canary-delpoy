@@ -37,8 +37,9 @@ bash scripts/validate.sh      # 或 npm run validate
   改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
   ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），新增檔案時照這個規則編號。
 - **「軌」的權威來源是 pod template 的 `version` label**（DestinationRule 用它分 subset）。
-  pilot 使用者靠 `canary=always` cookie 打到 canary；正式流量的 canary 權重永遠是 0。
-- **整個 repo 只有 image tag 一處帶版本號。** ConfigMap 名稱固定為 `-stable`/`-canary`
+  兩色是 `blue`／`green`，顏色不代表新舊，正式色由 VS 的 `default` 規則決定（目前 `blue`）；
+  pilot 使用者靠 `canary=always` cookie 打到另一色（`green`），那一色的正式流量權重是 0。
+- **整個 repo 只有 image tag 一處帶版本號。** ConfigMap 名稱固定為 `-blue`/`-green`
   （US-008），Deployment 靠 `config-hash` annotation 感知設定變更（US-009）。
 - **文件的地位：**
   - `canary-manual/CANARY-COMPLETE.md` —— 目標狀態的唯一真實來源。3.1（設定怎麼載入）、
@@ -50,13 +51,12 @@ bash scripts/validate.sh      # 或 npm run validate
     onboarding ＋ 速查；`tasks/prd-*.md` —— 原始需求。
 - **track-a/base 的上線阻擋項已落地**（`ralph/go-live-blockers`，US-104～US-108）。這些是現況，
   每項都有 validate.sh 檢查；改到相關欄位時要回頭看的東西：
-  - 3.4 的 VS【修正】（retryOn 不含 5xx、pilot match 同時要 cookie 與 `uri.prefix`、primary 只指 stable、
+  - 3.4 的 VS【修正】（retryOn 不含 5xx、pilot match 同時要 cookie 與 `uri.prefix`、primary 只指正式色、
     default 帶 timeout、不綁 mesh；檢查 [12]）。
   - 3.3 的 DR 親和 cookie `epmm-affinity`、`ttl ≥ session timeout`（檢查 [13]）。**改 ConfigMap 的
     `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
-  - 3.9 的 stable PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。**改 stable 的 `replicas`
-    或 pod template labels 時要回頭看 PDB** —— `replicas` 必須 > `minAvailable`，selector 不得選到
-    canary（canary 只有 1 個 pod，被 PDB 保護就 drain 不動）。
+  - 3.9 的 PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。目前只保護正式色 `blue`（兩色對稱是
+    US-111）。兩色 `replicas` 相等且 ≥ 2、DR subset 等於 version label 集合（檢查 [13b]）。
   - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（檢查 [16]）；
     06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`（要改先改
     CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同
@@ -175,13 +175,13 @@ bash scripts/validate.sh      # 或 npm run validate
   腳本；但只檢查 key 存在又擋不住 `csp-policy: ""` —— 空字串正好就是「CSP header
   完全不送」的那個值，而 `assert_cm_key` 會放它過。
 - **`TRACK_A_CONFIGMAPS`** —— track-a 的 ConfigMap 檔案清單，US-008 之後是兩份
-  （`10-configmap-stable.yaml` / `11-configmap-canary.yaml`）。所有 key 檢查都對這個
+  （`10-configmap-blue.yaml` / `11-configmap-green.yaml`）。所有 key 檢查都對這個
   陣列裡的每一份各跑一次，所以新增一份 track-a ConfigMap 時只要把檔名加進來，
   附錄 C 的檢查就自動涵蓋它，不需要把檢查複製一遍。
   **加的時候 `BOTH_TRACK_CONFIGMAPS` 也要一起加**：漏掉前者會少掉附錄 C 的 key 檢查，
   漏掉後者會少掉「不得寫回 `preferred_username`」和「死設定不得復活」——
   兩種都是無聲地少檢查一整份檔案，不會有任何 FAIL 提醒你漏了。
-- **`BOTH_TRACK_CONFIGMAPS`** —— 涵蓋 track-a（`-stable` / `-canary` 兩份）＋ track-b 的清單，
+- **`BOTH_TRACK_CONFIGMAPS`** —— 涵蓋 track-a（`-blue` / `-green` 兩份）＋ track-b 的清單，
   給「兩個 track 都有同一個回歸」的檢查用（目前是 `user-name-attribute`）。
   刻意跟 `TRACK_A_CONFIGMAPS` 分開：後者的語意是「track-a 必須完整」，把 track-b
   塞進去會讓附錄 C 的每一項 key 檢查都跑到 track-b 上，噴出一整排假失敗
@@ -192,16 +192,16 @@ bash scripts/validate.sh      # 或 npm run validate
   訊息，寫「為什麼這塊是死的」，讓想加回來的人在錯誤訊息裡就讀到理由。
   注意「寫了 key 但沒有值」（只留一行 `cors:`）算**失敗** —— 那仍然是一個會被讀到的
   key，語意跟 `assert_cm_key` 那邊「空字串算通過」是不同的判斷，不要混用。
-- **`TRACK_A_DEPLOYMENTS`** —— track-a 那兩份 Deployment（`20-deployment-stable.yaml`
-  ／`21-deployment-canary.yaml`）的清單，給「兩份 Deployment 都要有同一項設定」的
+- **`TRACK_A_DEPLOYMENTS`** —— track-a 那兩份 Deployment（`20-deployment-blue.yaml`
+  ／`21-deployment-green.yaml`）的清單，給「兩份 Deployment 都要有同一項設定」的
   檢查用（目前是 `SPRING_CONFIG_LOCATION`；探針路徑、`config-hash` 註解也會用到）。
   這兩個檔名彼此不同，所以這一組的檢查名稱直接用 `basename` 就夠，不必走 `cm_label`。
 - **`cm_label <檔案路徑>`** —— ConfigMap 的檢查名稱要帶上 track，不要只用 `basename`。
   US-008 之前兩個 track 的檔名一模一樣（都叫 `10-configmap-1.2.3.yaml`），兩行 PASS
-  會長得完全相同、失敗時看不出是哪一份壞了；現在 track-a 那兩份改名成 `-stable`／
-  `-canary` 之後檔名不再撞，但「哪一軌」仍然是讀 FAIL 訊息時第一個要知道的事，
+  會長得完全相同、失敗時看不出是哪一份壞了；現在 track-a 那兩份改名成 `-blue`／
+  `-green` 之後檔名不再撞，但「哪一軌」仍然是讀 FAIL 訊息時第一個要知道的事，
   而且 track-b 哪天照附錄 C 補齊、跟著改名就又撞回去了。這個 helper 印出
-  `track-a/10-configmap-stable.yaml`。
+  `track-a/10-configmap-blue.yaml`。
 - **`check "<名稱>" <指令> [參數...]`** —— 指令以參數陣列直接執行，**不經過 eval**，
   所以可以原樣傳一整段帶引號的 `node -e` 斷言進去。需要 pipeline 或 shell 語法時
   再明確包一層 `bash -c`。
@@ -250,7 +250,7 @@ env 也綁著這個值。正確的寫法是從 manifest 讀出 `mountPath`、推
 這塊是死的」寫進 FAIL 訊息裡。復活最常見的路徑是「從舊版本或另一個 track 整段複製
 設定過來」，所以這類檢查要跑 `BOTH_TRACK_CONFIGMAPS` 而不是只擋一個 track。
 
-**ConfigMap 拆成 `-stable` / `-canary` 之後有四條不能破的規則**（檢查 [8] 各釘一條，
+**ConfigMap 拆成 `-blue` / `-green` 之後有四條不能破的規則**（檢查 [8] 各釘一條，
 四條被破壞時都不會有指向真正原因的錯誤訊息）：
 
 1. **不得有 `immutable: true`。** 名稱固定代表這個物件會被同一個名字反覆 apply 覆寫，
@@ -260,12 +260,12 @@ env 也綁著這個值。正確的寫法是從 manifest 讀出 `mountPath`、推
 2. **`metadata.name` 不得帶版本號**（連 label 也不要留 `config-version`）。版本號只留在
    image tag 一處；帶回來就是把「三處人工同步」整套問題帶回來，而且跟 cleanup 互咬。
 3. **兩份的 `data['application.yml']` 目前必須逐字相同。** 拆檔案本身不該引進設定差異。
-   這條斷言**預期會有壽命** —— canary 遲早要分歧（3.5.1 允許 `csp-policy`、
+   這條斷言**預期會有壽命** —— 兩色遲早要分歧（3.5.1 允許 `csp-policy`、
    `downstream`／`third-party` 的 `base-url`、`logging.level.*` 不同）。那一天要把它
    **改寫成「只有那幾個 key 可以不同」，不是刪掉**：刪掉之後兩份開始無聲漂移，而 promote
-   的做法是把 canary 的 `data` 整段複製進 stable，差異越多越容易把不該帶的一起帶過去。
+   的做法是把新版色的 `data` 整段複製進正式色，差異越多越容易把不該帶的一起帶過去。
 4. **每份 Deployment 掛自己那一軌的 ConfigMap。** 掛錯軌是這四條裡最安靜的一種：pod
-   正常起來、探針正常綠燈，只是讀著另一軌的設定 —— 症狀是「改了 canary 的設定卻沒生效」。
+   正常起來、探針正常綠燈，只是讀著另一軌的設定 —— 症狀是「改了某一色的設定卻沒生效」。
    檢查的寫法不是各自釘常數，而是從 Deployment 的 pod template `version` label 推出
    它屬於哪一軌（那個 label 也是 DestinationRule 分 subset 的依據，是全 repo 對「軌」
    最權威的來源），再拿 `volumes[config].configMap.name` 去查 ConfigMap 的 `labels.track`。
@@ -274,7 +274,7 @@ Deployment 不認識檔案，它引用的是 `volumes[config].configMap.name`。
 內容來推導 Deployment 應該長什麼樣時（探針路徑推自 `management.endpoints.web.base-path`，
 US-009 的 config-hash 推自 `data['application.yml']`），正確的做法是先把
 `TRACK_A_CONFIGMAPS` 每一份的 `metadata.name` 建成索引，再用 Deployment 讀到的名字去查。
-這樣 US-008 把 ConfigMap 拆成 `-stable` / `-canary` 之後，每一份 Deployment 會自動對到
+這樣 ConfigMap 拆成兩份之後，每一份 Deployment 會自動對到
 自己那一軌，檢查完全不用改。**推導的來源查不到時必須 FAIL**（印出「這個名字不在
 `TRACK_A_CONFIGMAPS` 裡」），不可以 skip —— 查不到就跳過等於改個名字就能讓檢查靜靜消失，
 那正是「永遠綠燈的檢查」的另一種長相。
