@@ -2156,24 +2156,24 @@ for aspect in cookie-name ttl; do
 done
 
 # =============================================================================
-# 檢查 14：PodDisruptionBudget 保護正式色，而且 drain 得動（US-106／US-110，CANARY-COMPLETE.md 3.9）
+# 檢查 14：兩色各一份 PodDisruptionBudget，而且 drain 得動（US-106／US-111，CANARY-COMPLETE.md 3.9）
 # =============================================================================
-# 這個檢查在防什麼：PDB 的幾種壞法都完全沒有症狀，要等到 node drain 那一天才會發現。
-#   (a) selector 選不到正式色（pod template labels 改了、selector 沒跟著改，或 VS 把
-#       正式色切走了）→ PDB 靜靜失效，drain 一次拿光正式色的兩個 pod，503。
-#   (b) selector 連另一色也選到（拿掉 version、或寫成空的 {}）→ 兩色共用同一個
-#       minAvailable，可以一次拿光正式色。
-#   (c) minAvailable >= 正式色的 replicas → 零次自願驅逐，drain 卡死。
-# 期望值全部用推的：正式色＝VS 的 default 規則指到的 subset；哪一份 Deployment 是
-# 那一色看 pod template 的 version label。讀不到就 FAIL，不 skip。
-echo "== [14] PodDisruptionBudget：只選正式色、不選另一色、minAvailable < replicas =="
+# 這個檢查在防什麼：PDB 的幾種壞法在平時完全沒有症狀，要等到 node drain 那一天才會發現。
+#   (a) 某一色沒有 PDB，或 selector 選不到它（pod template labels 改了、selector 沒跟著改）
+#       → 靜靜失效；那一色是（或下一輪變成）正式色時，drain 可以一次拿光它。
+#   (b) selector 同時選到兩色（拿掉 version、或寫成空的 {}）→ 兩份 PDB 重疊，
+#       eviction API 拒絕驅逐，drain 卡住。拿掉 app 則會選到別的應用的 pod。
+#   (c) maxUnavailable 是 0 → drain 不完；大到 >= 該色 replicas → 允許一次拿光那一色。
+# 期望值全部用推的：顏色、selector、namespace、replicas、PDB 名稱都讀自 TRACK_A_DEPLOYMENTS。
+# 刻意不看 VS：兩色對稱的用意就是切換正式色時不用改 PDB。讀不到就 FAIL，不 skip。
+echo "== [14] PodDisruptionBudget：每色恰好一份、只選該色、0 < maxUnavailable < replicas =="
 
 TRACK_A_PDB="canary-manual/track-a/base/04-poddisruptionbudget.yaml"
 
 PDB_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
-// 參數：<aspect> <VS 檔> <TRACK_A_DEPLOYMENTS...> :: <要檢查的 PDB 所在 yaml...>
-const [aspect, vsFile, ...rest] = process.argv.slice(1);
+// 參數：<aspect> <TRACK_A_DEPLOYMENTS...> :: <要檢查的 PDB 所在 yaml...>
+const [aspect, ...rest] = process.argv.slice(1);
 const sep = rest.indexOf("::");
 if (sep < 0) { console.error("PDB_SCRIPT: 參數裡缺 :: 分隔"); process.exit(2); }
 const depFiles = rest.slice(0, sep), files = rest.slice(sep + 1);
@@ -2182,40 +2182,29 @@ let failed = false;
 function fail(...lines) { for (const l of lines) console.error(l); failed = true; }
 const load = f => y.loadAll(fs.readFileSync(f, "utf8")).filter(Boolean);
 
-const vs = load(vsFile).find(d => d.kind === "VirtualService");
-const def = vs && vs.spec && (vs.spec.http || []).find(h => h && h.name === "default");
-const official = def && def.route && def.route.length === 1 && def.route[0].destination
-  && def.route[0].destination.subset;
-if (!official) {
-  console.error(vsFile + ": 從 default 規則推不出正式色（要剛好一個帶 subset 的 destination）。");
-  process.exit(1);
-}
 const deps = [];
 for (const f of depFiles) {
   for (const d of load(f)) {
     if (d.kind !== "Deployment") continue;
     const labels = d.spec && d.spec.template && d.spec.template.metadata && d.spec.template.metadata.labels;
-    if (!labels || !labels.version) { fail(f + ": pod template 沒有 version label"); continue; }
+    if (!labels || !labels.app || !labels.version) {
+      console.error(f + ": pod template 要有 app 與 version label，推不出 PDB 該選什麼");
+      process.exit(1);
+    }
     deps.push({ f, d, labels });
   }
 }
-const main = deps.filter(x => x.labels.version === official);
-const others = deps.filter(x => x.labels.version !== official);
-if (main.length !== 1 || others.length !== 1) {
-  console.error("TRACK_A_DEPLOYMENTS 要剛好一份正式色（" + official + "）＋一份另一色，實際 "
-    + main.length + " ＋ " + others.length + "。");
+if (deps.length !== 2 || deps[0].labels.version === deps[1].labels.version) {
+  console.error("TRACK_A_DEPLOYMENTS 要剛好兩份、version label 不同的 Deployment。");
   process.exit(1);
 }
-const prod = main[0], other = others[0];
 const selects = (ml, labels) => Object.entries(ml).every(([k, v]) => labels[k] === v);
 
 const pdbs = [];
 for (const f of files) for (const d of load(f)) if (d.kind === "PodDisruptionBudget") pdbs.push({ f, d });
-if (pdbs.length === 0) {
-  console.error("track-a 底下一份 PodDisruptionBudget 都沒有 —— 正式色沒有保護（3.9）。");
-  process.exit(1);
-}
 
+// 每一份 PDB 要剛好對到一個顏色
+const matched = [];
 for (const { f, d } of pdbs) {
   const name = f + ": PodDisruptionBudget " + (d.metadata && d.metadata.name);
   const sel = d.spec && d.spec.selector;
@@ -2225,34 +2214,48 @@ for (const { f, d } of pdbs) {
       "  官方：\"An empty selector ({}) matches every pod in the namespace.\"");
     continue;
   }
+  const hit = deps.filter(x => selects(ml, x.labels));
+  if (hit.length !== 1) {
+    fail(name + " 的 selector " + JSON.stringify(ml) + " 選到 " + hit.length + " 個顏色，應該恰好 1 個。",
+      "  0 個 = 靜靜失效；2 個 = 跟另一份重疊，eviction API 拒絕驅逐、drain 卡住（3.9）。");
+    continue;
+  }
+  matched.push({ name, d, ml, dep: hit[0] });
+}
+
+for (const dep of deps) {
+  const mine = matched.filter(m => m.dep === dep);
+  if (mine.length !== 1) {
+    fail(dep.labels.version + "（" + dep.f + "）要恰好一份 PDB，實際 " + mine.length + " 份（3.9）。");
+  }
+}
+
+for (const { name, d, ml, dep } of matched) {
   if (aspect === "selector") {
     if (d.apiVersion !== "policy/v1") fail(name + " 的 apiVersion = " + d.apiVersion + "，應該是 policy/v1（3.9）");
-    const ns = d.metadata && d.metadata.namespace, depNs = prod.d.metadata && prod.d.metadata.namespace;
+    const ns = d.metadata && d.metadata.namespace, depNs = dep.d.metadata && dep.d.metadata.namespace;
     if (!ns || ns !== depNs) {
-      fail(name + " 的 namespace = " + JSON.stringify(ns) + "，跟 " + prod.f + " 的 " + JSON.stringify(depNs)
+      fail(name + " 的 namespace = " + JSON.stringify(ns) + "，跟 " + dep.f + " 的 " + JSON.stringify(depNs)
         + " 不同 —— 不同 namespace 就等於沒有 PDB。");
     }
-    if (!selects(ml, prod.labels)) {
-      fail(name + " 的 selector " + JSON.stringify(ml) + " 選不到正式色 " + official + "（" + prod.f + " 的 "
-        + JSON.stringify(prod.labels) + "）",
-        "  PDB 靜靜失效，node drain 可以一次拿光正式色。正式色推自 " + vsFile + " 的 default 規則。");
+    const want = dep.d.metadata.name + "-pdb";
+    if (d.metadata.name !== want) fail(name + " 的名稱應該是 " + want + "（3.9；4.4 的指令也用這個名字）");
+    const keys = Object.keys(ml).sort().join(",");
+    if (keys !== "app,version") {
+      fail(name + " 的 selector key 是 " + keys + "，應該剛好是 app ＋ version（3.9）。",
+        "  少了 app 會選到同 namespace 別的應用裡同一個 version 值的 pod。");
     }
-    if (selects(ml, other.labels)) {
-      fail(name + " 的 selector " + JSON.stringify(ml) + " 也選得到另一色（" + other.f + "）",
-        "  selector 要帶 version: " + official + "（3.9）。");
-    }
-  } else if (aspect === "min-available") {
-    const min = d.spec.minAvailable;
-    if (d.spec.maxUnavailable !== undefined) fail(name + " 用了 maxUnavailable —— 3.9 用 minAvailable: 1，兩者擇一。");
-    if (!Number.isInteger(min) || min < 1) {
-      fail(name + " 的 minAvailable = " + JSON.stringify(min) + "，應該是 >= 1 的整數（不用百分比）。");
+  } else if (aspect === "max-unavailable") {
+    const max = d.spec.maxUnavailable;
+    if (d.spec.minAvailable !== undefined) fail(name + " 寫了 minAvailable —— 3.9 用 maxUnavailable，兩者只能擇一。");
+    if (!Number.isInteger(max) || max < 1) {
+      fail(name + " 的 maxUnavailable = " + JSON.stringify(max) + "，應該是 >= 1 的整數（0 = drain 不完）。");
       continue;
     }
-    const raw = prod.d.spec.replicas;
-    const replicas = raw === undefined || raw === null ? 1 : raw;
-    if (!Number.isInteger(replicas) || min >= replicas) {
-      fail(name + " 的 minAvailable = " + min + "，沒有小於 " + prod.f + " 的 replicas = " + JSON.stringify(raw),
-        "  等於零次自願驅逐：跑著這些 pod 的 node 永遠 drain 不完（3.9）。");
+    const replicas = dep.d.spec.replicas;
+    if (!Number.isInteger(replicas) || max >= replicas) {
+      fail(name + " 的 maxUnavailable = " + max + "，沒有小於 " + dep.f + " 的 replicas = " + JSON.stringify(replicas),
+        "  等於允許一次驅逐掉整個顏色（3.9）。");
     }
   } else {
     console.error("PDB_SCRIPT: 不認得的 aspect " + aspect);
@@ -2265,9 +2268,9 @@ process.exit(failed ? 1 : 0);
 # 動態列出 track-a 底下全部 yaml：之後有人在別處另加一份 PDB 也會被檢查到。
 mapfile -t TRACK_A_ALL_YAML < <(find canary-manual/track-a -type f -name '*.yaml' | sort)
 check "pdb file exists" test -f "$TRACK_A_PDB"
-for aspect in selector min-available; do
+for aspect in selector max-unavailable; do
   check "pdb $aspect" \
-    node -e "$PDB_SCRIPT" "$aspect" "$TRACK_A_VS" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
+    node -e "$PDB_SCRIPT" "$aspect" "${TRACK_A_DEPLOYMENTS[@]}" :: "${TRACK_A_ALL_YAML[@]}"
 done
 
 # =============================================================================

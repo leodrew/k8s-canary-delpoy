@@ -55,8 +55,8 @@ bash scripts/validate.sh      # 或 npm run validate
     default 帶 timeout、不綁 mesh；檢查 [12]）。
   - 3.3 的 DR 親和 cookie `epmm-affinity`、`ttl ≥ session timeout`（檢查 [13]）。**改 ConfigMap 的
     `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
-  - 3.9 的 PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。目前只保護正式色 `blue`（兩色對稱是
-    US-111）。兩色 `replicas` 相等且 ≥ 2、DR subset 等於 version label 集合（檢查 [13b]）。
+  - 3.9 的 PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。兩色各一份（`-blue-pdb`／`-green-pdb`），
+    切換正式色時不用改。兩色 `replicas` 相等且 ≥ 2、DR subset 等於 version label 集合（檢查 [13b]）。
   - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（檢查 [16]）；
     06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`（要改先改
     CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同

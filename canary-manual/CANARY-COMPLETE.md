@@ -653,21 +653,26 @@ data:
 
 ### 3.9 【新增】`base/04-poddisruptionbudget.yaml`
 
-沒有 PDB 時，node drain 可能一次拿掉正式色的兩個 pod。`minAvailable: 1` 讓 eviction API
-拒絕「驅逐後可用數會低於 1」的驅逐，同一時間最多只有一個正式色 pod 因 drain 而不在。
+沒有 PDB 時，node drain 可能一次拿掉正式色的兩個 pod。所以**兩色各一份 PDB**，各自
+`maxUnavailable: 1`、只選自己顏色：同一色同一時間最多只有一個 pod 因 drain 而不在。
 
-- **目前只保護正式色 `blue`。** selector 一定要帶 `version`：只寫 `app` 會讓兩色的 pod 共用
-  這一份的 `minAvailable: 1`，可以一次拿光正式色。`green` 目前沒有 PDB —— 兩色對稱
-  是下一個改動，在那之前不要把正式色切到 `green`。
-- **`replicas` 要大於 `minAvailable`。** 改成 1 就是官方說的 “requiring zero voluntary evictions”，而
-  “you cannot successfully drain a Node running one of those Pods.”
-  （[Specifying a Disruption Budget for your Application](https://kubernetes.io/docs/tasks/run-application/configure-pdb/)）。
+- **切換時不用改 PDB。** 哪一色是正式色只由 VS 決定，而兩份 PDB 不看 VS：不論流量在哪一色、
+  正在分流或已經切完，兩色都受同樣的保護。這份檔案因此不必出現在任何發布或回滾的 commit 裡。
+- **selector 是 `app` ＋ 各自的 `version`。** 少了 `version`，兩份 PDB 都會選到兩色的 pod；官方：
+  “Do not use overlapping PDB selectors that select the same Pod. If a Pod matches more than one
+  PodDisruptionBudget, the eviction API rejects eviction of that Pod.” —— drain 直接卡住。
+  少了 `app` 則會把同 namespace 裡別的應用中帶同一個 `version` 值的 pod 一起算進來。
+- **`maxUnavailable` 要大於 0、小於該色的 `replicas`。** 官方：
+  “If you set `maxUnavailable` to 0% or 0, or you set `minAvailable` to 100% or the number of replicas,
+  you are requiring zero voluntary evictions.”（這時 drain 不完）。反過來，`maxUnavailable` 大到等於
+  `replicas`，PDB 就允許一次驅逐掉整個顏色，等於沒寫。
+  （[Specifying a Disruption Budget for your Application](https://kubernetes.io/docs/tasks/run-application/configure-pdb/)）
 - **它擋不住的：** 非自願中斷（node 當機）與 Deployment 的滾動更新 ——
   “workload resources (such as Deployment and StatefulSet) are not limited by PDBs when doing
   rolling upgrades.”（[Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/)）。
   發布期間的可用性靠 3.6 的 `maxUnavailable: 0`。
-- `scripts/validate.sh` 的檢查 [14] 從 VS 的 `default` 規則推正式色、從 `TRACK_A_DEPLOYMENTS` 讀 pod template
-  labels 與 `replicas` 對照前兩條。
+- `scripts/validate.sh` 的檢查 [14] 從 `TRACK_A_DEPLOYMENTS` 讀每一色的 pod template labels 與
+  `replicas`，要求每一色恰好一份 PDB、符合上面三條。
 
 ```yaml
 apiVersion: policy/v1
@@ -676,11 +681,23 @@ metadata:
   name: pmc-epmmformquerygui-blue-pdb
   namespace: ea-pmc
 spec:
-  minAvailable: 1
+  maxUnavailable: 1
   selector:
     matchLabels:
       app: pmc-epmmformquerygui
-      version: blue          # 目前的正式色
+      version: blue
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pmc-epmmformquerygui-green-pdb
+  namespace: ea-pmc
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: pmc-epmmformquerygui
+      version: green
 ```
 
 ---
@@ -808,7 +825,7 @@ kubectl apply -f /tmp/dr-migration.yaml
 istioctl -n $NS proxy-config endpoint deploy/<ingress gateway 的 Deployment> \
   --cluster "outbound|8080|blue|pmc-epmmformquerygui-svc.$NS.svc.cluster.local"
 
-# 3. VS 指到 blue（pilot 規則指到 green），並建立新的 PDB
+# 3. VS 指到 blue（pilot 規則指到 green），並建立兩色的 PDB
 kubectl apply -f track-a/base/03-virtualservice.yaml
 kubectl apply -f track-a/base/04-poddisruptionbudget.yaml
 
@@ -840,7 +857,7 @@ git show $OLD:canary-manual/track-a/base/02-destinationrule.yaml | kubectl apply
 ```bash
 kubectl -n $NS delete deploy pmc-epmmformquerygui-blue pmc-epmmformquerygui-green
 kubectl -n $NS delete cm pmc-epmmformquery-config-blue pmc-epmmformquery-config-green
-kubectl -n $NS delete pdb pmc-epmmformquerygui-blue-pdb
+kubectl -n $NS delete pdb pmc-epmmformquerygui-blue-pdb pmc-epmmformquerygui-green-pdb
 ```
 
 ```bash
