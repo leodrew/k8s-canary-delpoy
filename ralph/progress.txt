@@ -59,3 +59,9 @@ Started: (not yet run)
 - Committee：未投（review 尚未乾淨）。
 - 工作目錄開工前就有的 skills-lock.json 修改與 .claude/skills/security-audit/ 沒有動、沒有 commit。
 ---
+## 2026-12-05 - US-112（重試，完成；BASE=141cfe1）
+- 沒有重做故事；以同一個 BASE 再 review（涵蓋上限後那個只改註解／訊息的 fix: 6869fc6），validate.sh exit 0。
+- Review：Standards 0 項、Spec 0 項。清空故事 notes。
+- COMMITTEE: PASS (3/3 approve, 0 vetoes)
+- Nit（不改）：[12b] 名單掃描只看 track-a 的 *.yaml（.yml／.json 掃不到）；validate.sh 約 284 行 cookie-path 退回 "/" 的註解不實（故事前就有）；3.8 沒提兩色 APP_TRACK=stable 之後 ping／UserInfo 分不出顏色；手冊 4.1 (3) 註解仍提 cookie 比對（US-116）；根目錄 CLAUDE.md repo 地圖過時（US-118）。後續故事相關的已寫進 patterns.md。
+---

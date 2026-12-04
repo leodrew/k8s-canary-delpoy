@@ -184,4 +184,7 @@
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
 - US-113：VS 搬家時 [12]/[16] 的 `TRACK_A_VS` 路徑與 CANARY-COMPLETE.md 4.4 的 `base/03-virtualservice.yaml` 指令要一起改。
-- US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色。
+- US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色
+  （注意兩色 `APP_TRACK` 都是 `stable`，ping／UserInfo 回的 track 分不出顏色）；4.1 (3) 預檢註解仍拿「cookie 比對（L7）」當理由；
+  `canary.sh` 停用訊息仍提 `APP_CANARY_ENABLED` 排空流程。
+- US-118：根目錄 `CLAUDE.md` 的 repo 地圖仍寫 `runtime/`、`canary=always` pilot 路由與 [12] 的 pilot `uri.prefix`。

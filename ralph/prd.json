@@ -56,8 +56,8 @@
         "bash scripts/validate.sh exits 0"
       ],
       "priority": 112,
-      "passes": false,
-      "notes": "實作完成、validate.sh 171 項全過，但 passes 維持 false：code-review 已用完兩輪。第 2 輪 Spec 0 項、Standards 2 個 Nit（06-authorizationpolicy.yaml 檔頭、validate.sh [16]、CANARY-COMPLETE.md B.3 仍寫「cookie 閘門／pilot 名單」），在上限之後修掉（最後一個 fix: commit，只改註解與訊息字串），這個修正沒有 review 過、committee 也還沒投。下一步：以同一個 BASE=141cfe193ebc095459c69d40432492202c3bbf78 再 review 一次（不要重做故事），乾淨就跑 committee-vote。"
+      "passes": true,
+      "notes": ""
     },
     {
       "id": "US-113",
