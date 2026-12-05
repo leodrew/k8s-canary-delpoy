@@ -23,55 +23,65 @@ bash scripts/validate.sh      # 或 npm run validate
 
 ## Repo 地圖（要讀好幾個檔才拼得出來的部分）
 
-- **`canary-manual/track-a/` 與 `track-b/` 是同一件事的兩種實作，互斥。** track-a 是
-  兩份 Deployment（blue / green）＋ Istio cookie 路由，只需要現有的 Istio；track-b
+- **`canary-manual/track-a/` 與 `track-b/` 是同一個目的的兩種實作，互斥。** track-a 是
+  兩份對稱的 Deployment（blue／green）＋ 只靠 VirtualService 規則的分階段發布，只需要現有的 Istio；track-b
   是 Argo Rollouts 的一份 Rollout。互斥的真正原因**不是**兩個 controller 搶 pod ——
   Argo 官方："The Rollout won't try to manage existing Deployment Pods."，官方遷移流程
   反而是讓 Rollout 與 Deployment 並存。真正會壞的是：兩軌共用 `app` label，pod 會被對方的
   Service 選進 endpoint；兩軌也共用同一條 VirtualService。所以規則不變。
   **目前所有修正都只做在 track-a**；track-b 的 ConfigMap 還沒依附錄 C 補齊，只有
   `BOTH_TRACK_CONFIGMAPS` 那幾項回歸檢查涵蓋它。
-- **track 底下按變更頻率分三層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
-  DestinationRule、PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、`release/`（ConfigMap ＋ Deployment ＋ VirtualService；每次
-  發布）、`runtime/`（pilot 名單 ConfigMap；pilot 期間一天改數次，**刻意不掛 config-hash**，
-  改名單不該重啟 pod）。檔名的數字前綴就是 `kubectl apply -f <dir>/` 的套用順序 ——
-  ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），VirtualService（`30-`）最後，新增檔案時照這個規則編號。
+- **track-a 按變更頻率分兩層**（CANARY-COMPLETE.md 第 2 章）：`base/`（SA、Service、
+  DestinationRule、PDB、PeerAuthentication、AuthorizationPolicy；極少動，要單獨 stage、額外簽核）、
+  `release/`（ConfigMap ＋ Deployment ＋ VirtualService；每次發布）。檔名的數字前綴就是
+  `kubectl apply -f <dir>/` 的套用順序 —— ConfigMap（`10-`/`11-`）必須先於 workload（`20-`/`21-`），
+  VirtualService（`30-`）最後，新增檔案時照這個規則編號（`base/` 的 `03-` 刻意留空）。
+  舊的 `runtime/`（pilot 名單）已移除（3.8，檢查 [12b]）。
 - **「軌」的權威來源是 pod template 的 `version` label**（DestinationRule 用它分 subset）。
-  兩色是 `blue`／`green`，顏色不代表新舊，正式色由 VS 的 `default` 規則決定（目前 `blue`）；
-  pilot 使用者靠 `canary=always` cookie 打到另一色（`green`），那一色的正式流量權重是 0。
+  兩色是 `blue`／`green`，顏色不代表新舊，正式色由 VS 的 `default` 規則決定（目前 `blue`）。
+- **發布 ＝ 改 VS 的規則，一個階段一個 commit**：休息 → 1（`?track=<新色>` 人工驗證）→ 2（權重放量）
+  → 2.9（排空）→ 3（完成，角色對調）。黏著靠 `epmm-track=<色>` cookie 與兩色的 pin 規則。
+  回滾是 `git revert` 回到休息。規則與範本在 CANARY-COMPLETE.md 3.4，步驟在第 5、8 章，
+  一張圖在 `canary-manual/blue-green-flow.excalidraw`。
 - **整個 repo 只有 image tag 一處帶版本號。** ConfigMap 名稱固定為 `-blue`/`-green`
   （US-008），Deployment 靠 `config-hash` annotation 感知設定變更（US-009）。
 - **文件的地位：**
   - `canary-manual/CANARY-COMPLETE.md` —— 目標狀態的唯一真實來源。3.1（設定怎麼載入）、
     3.5（完整的目標 ConfigMap）、附錄 C（必備 key 與「漏掉會退回什麼」）最常用到。
-  - `canary-manual/pilot-run-guide.md` —— 保留，讀者是做 pilot run 的使用者，不是維運。
+  - `canary-manual/pilot-run-guide.md` —— pilot 名單停用後已失效（手冊第 0 章）。
   - `canary-manual/README.md`、`SOP.md`、`SOP-apply-only.md`、`canary-ops-runbook.md`
     —— 掛「已被取代」橫幅，含已知會造成 503 outage 的步驟（`replicas: 0`、`rollout undo`）。
   - `bffautocanarydesign.md` —— 設計提案，不是操作手冊；`k8s-ecosystem-guide.md` ——
     onboarding ＋ 速查；`tasks/prd-*.md` —— 原始需求。
-- **track-a 的上線阻擋項已落地**（VS 已在 US-113 搬到 `release/`）（`ralph/go-live-blockers`，US-104～US-108）。這些是現況，
-  每項都有 validate.sh 檢查；改到相關欄位時要回頭看的東西：
-  - 3.4 的 VS【修正】（retryOn 不含 5xx、pilot match 同時要 cookie 與 `uri.prefix`、primary 只指正式色、
-    default 帶 timeout、不綁 mesh；檢查 [12]）。
-  - 3.3 的 DR 親和 cookie `epmm-affinity`、`ttl ≥ session timeout`（檢查 [13]）。**改 ConfigMap 的
-    `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl`** —— [13] 會擋，但只擋 DR 比較短。
-  - 3.9 的 PDB（`base/04-poddisruptionbudget.yaml`，檢查 [14]）。兩色各一份（`-blue-pdb`／`-green-pdb`），
-    切換正式色時不用改。兩色 `replicas` 相等且 ≥ 2、DR subset 等於 version label 集合（檢查 [13b]）。
-  - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（檢查 [16]）；
+- **track-a 的現況不變式**，每項都有 validate.sh 檢查；改到相關欄位時要回頭看的東西：
+  - VS（`release/30-virtualservice.yaml`）：整個 track-a 限一份；`default` 以外的規則都帶
+    `uri.prefix` == `app.context-prefix`；retryOn 不含 5xx；`default` 帶 timeout；不綁 mesh；
+    不比對 `canary=always`（[12]）。
+  - [17]：VS 與 3.4 的每個範本都要能依規則 `name` 歸到某個階段；pin、cookie 屬性、
+    `Set-Cookie` 只能用 `add`。**它不檢查 `split` 的權重方向。**
+  - 發布／回滾 SOP（[18]，第 5、8 章）與流程圖（[19]，改 3.4 的階段名／param／cookie／Max-Age 要一起改圖）。
+  - 3.3 的 DR 親和 cookie `epmm-affinity`、`ttl ≥ session timeout`（[13]）。**改 ConfigMap 的
+    `server.servlet.session.timeout` 時要回頭看 DR 的 `ttl` 與 VS 的 `Max-Age`** —— [13]、[17] 只擋比較短。
+  - 兩色對稱：`replicas` 相等且 ≥ 2、DR subset 等於 version label 集合（[13b]）；PDB 兩色各一份
+    （`-blue-pdb`／`-green-pdb`，[14]），切換正式色時不用改。
+  - B.3 的 `base/05-peerauthentication.yaml`（PERMISSIVE）與 `06-authorizationpolicy.yaml`（[16]）；
     06 的 principal 是已確認的 gateway 身分 `cluster.local/ns/ea-pmc/sa/default`（要改先改
     CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同
     namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
-    兩軌；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
+    兩色；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
   - `release/30-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
-  - pilot match 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
-    `/gui_epmmFormQueryX`）。這是 3.4 與 spec 的值，要改得先改 CANARY-COMPLETE.md 3.4。
-  - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅（US-107）：`promote`／`rollback`／`undo`
+  - VS 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
+    `/gui_epmmFormQueryX`）。這是 3.4 的值，要改得先改 CANARY-COMPLETE.md 3.4。
+  - CANARY-COMPLETE.md 6.2／6.4／6.5、第 7、9、10 章、附錄 A、`k8s-ecosystem-guide.md` 與 track-b
+    註解仍有舊的 pilot／stable／canary 內容或舊檔名、舊章節號。
+  - 兩色的 `APP_TRACK` 都是 `"stable"`（app 角色名，不是顏色；不可改成 `canary`，理由見 3.8）。
+    後端 `canary` 套件清掉之前，`app.canary.*` 這些 key 不能刪。
+  - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅：`promote`／`rollback`／`undo`
     已停用（印原因 ＋ exit 1、不跑 kubectl；檢查 [15] 擋復活，含「搬進 helper 再呼叫」）。
-    `status` 唯讀照舊；`verify` 沒改，但它從叢集內打 Service，而 VS 不綁 mesh，結果不能證明
-    pilot 路由有效。`deploy`／`cleanup` 沒改、**仍假設 US-008 之前的版本化 ConfigMap 與
-    `config-version` annotation**（「三處同步」）—— 不要用，完整改寫是尚未完成的 US-010。
+    `status` 唯讀但不可用於發布判斷；`verify` 從叢集內打 Service，而 VS 不綁 mesh，結果不能證明
+    路由有效。`deploy`／`cleanup` **仍假設版本化 ConfigMap 與 `config-version` annotation**，不要用。
   - 上層 `dev/CLAUDE.md`（描述 Spring 專案）說 Deployment 用
     `SPRING_CONFIG_ADDITIONAL_LOCATION`。**在這個 repo 那是錯的**：US-006 已改成
     `SPRING_CONFIG_LOCATION`（replace 語意），validate.sh 的檢查 [6] 會擋改回去的寫法。
@@ -121,21 +131,16 @@ bash scripts/validate.sh      # 或 npm run validate
   `progress.txt`，還會把新 `progress.txt` 清空。換 run 前先自己把舊的 `prd.json`、
   `progress.txt`、`patterns.md` 複製到 `ralph/archive/<日期>-<舊分支名>/`，再把 `.last-branch`
   改成新分支。`patterns.md` 不會被重置 —— 慣例跨 run 帶過去，換 run 時順手刪掉只適用舊 run 的條目。
-- **目前的 run：`ralph/go-live-blockers`**（US-104～US-109，全部完成）。把 committee-vote 上線審查
-  找到的阻擋項落地到 `canary-manual/track-a/`（VS、DR、PDB、canary.sh、PeerAuthentication／
-  AuthorizationPolicy）；spec 是 `tasks/prd-go-live-blockers.md`，沒有帳本，事實依據是
-  `CANARY-COMPLETE.md`。這是 manifest run：「改 manifest 就要加檢查」整套規則都適用。
-  回顧在 `tasks/retro-go-live-blockers.md`（第 1 節：開工前先問完 PRD 的 Open Questions）。
-- **上一個 run：`ralph/guide-explainers`**（封存在 `ralph/archive/2026-11-28-guide-explainers/`），US-097～US-103 全部完成。它在
-  `k8s-ecosystem-guide.md` 的既有 Part **新增**概念說明（mesh、mTLS、登入 session、Spring Session
-  + Redis、CronJob 的三個「幾份」、公司的 ipPolicy），不是 manifest。事實依據是
-  `tasks/guide-explainers-ledger.md`（E-001～E-030：「要新寫進 guide 的說法」，每列有官方 URL、
-  逐字引文、使用者確認；沒有行號欄），spec 是 `tasks/prd-guide-explainers.md`；故事編號接續上一個
-  run，以免 commit 訊息跟歷史撞名。回顧在 `tasks/retro-guide-explainers.md`。再上一個 run
-  （`ralph/guide-verification`，US-001～US-096）封存在
-  `ralph/archive/2026-11-08-guide-verification/`，回顧在 `tasks/retro-k8s-guide-verification.md`。
-  開新 run 前先照上面「換 run 時要手動封存」做，並把 `ralph/patterns.md` 裡只適用 manifest 的條目移走。
-- **帳本的引文可能已經過期或被改寫過。** 這個 run 的 review 最常抓到的就是「guide 與帳本都引了
+- **最近的 run：`ralph/blue-green-routing`**（US-110～US-118，全部完成）。track-a 改成 VS 驅動的分階段
+  blue/green。spec 是 `tasks/prd-blue-green-routing.md`（第 1 節是不要推翻的結論），沒有帳本，事實依據是
+  `CANARY-COMPLETE.md`。回顧在 `tasks/retro-blue-green-routing.md`（第 1 節：還需要人決定／到叢集確認的事）。
+- **更早的 run**（封存在 `ralph/archive/`）：`ralph/go-live-blockers`（US-104～US-109，回顧
+  `tasks/retro-go-live-blockers.md`：開工前先問完 PRD 的 Open Questions）；`ralph/guide-explainers`
+  （US-097～US-103，在 guide 新增概念說明；帳本 `tasks/guide-explainers-ledger.md`、spec
+  `tasks/prd-guide-explainers.md`、回顧 `tasks/retro-guide-explainers.md`）；`ralph/guide-verification`
+  （US-001～US-096，回顧 `tasks/retro-k8s-guide-verification.md`）。故事編號跨 run 接續，commit 訊息才不會撞名。
+  開新 run 前先照上面「換 run 時要手動封存」做。
+- **帳本的引文可能已經過期或被改寫過。** `guide-explainers` 的 review 最常抓到的就是「guide 與帳本都引了
   一句話，但官方頁上沒有這句」（例：把 `commonName` 寫成舊措辭、把兩句話合成一句）。改這些
   說明、或新增引文時，要回官方頁確認原句，引用只引到真正的句子邊界；帳本沒有的「合理推論」
   （例如某故障的症狀、timeout 行為）不要順手補進 guide。
@@ -171,7 +176,7 @@ bash scripts/validate.sh      # 或 npm run validate
   （`app.security.required-role` 就是刻意的空字串）。
 - **`assert_cm_key_contains <dotted.key.path> <子字串>`** —— 值會演進、但骨架不能掉的
   設定用這個。目前只有 `app.security.csp-policy`：那條政策照設計就是會被改的
-  （附錄 A.2、3.5.1 說 canary 那份可以先加新 origin），整串釘死等於每次調政策都要改
+  （附錄 A.2、3.5.1 說新版那一色可以先加新 origin），整串釘死等於每次調政策都要改
   腳本；但只檢查 key 存在又擋不住 `csp-policy: ""` —— 空字串正好就是「CSP header
   完全不送」的那個值，而 `assert_cm_key` 會放它過。
 - **`TRACK_A_CONFIGMAPS`** —— track-a 的 ConfigMap 檔案清單，US-008 之後是兩份
@@ -262,8 +267,8 @@ env 也綁著這個值。正確的寫法是從 manifest 讀出 `mountPath`、推
 3. **兩份的 `data['application.yml']` 目前必須逐字相同。** 拆檔案本身不該引進設定差異。
    這條斷言**預期會有壽命** —— 兩色遲早要分歧（3.5.1 允許 `csp-policy`、
    `downstream`／`third-party` 的 `base-url`、`logging.level.*` 不同）。那一天要把它
-   **改寫成「只有那幾個 key 可以不同」，不是刪掉**：刪掉之後兩份開始無聲漂移，而 promote
-   的做法是把新版色的 `data` 整段複製進正式色，差異越多越容易把不該帶的一起帶過去。
+   **改寫成「只有那幾個 key 可以不同」，不是刪掉**：刪掉之後兩份開始無聲漂移，而下一版的
+   ConfigMap 是從正式色的 `data` 出發（5.1），差異越多越容易漏帶或多帶。
 4. **每份 Deployment 掛自己那一軌的 ConfigMap。** 掛錯軌是這四條裡最安靜的一種：pod
    正常起來、探針正常綠燈，只是讀著另一軌的設定 —— 症狀是「改了某一色的設定卻沒生效」。
    檢查的寫法不是各自釘常數，而是從 Deployment 的 pod template `version` label 推出
@@ -399,7 +404,8 @@ skills CLI 自己的算法，手算對不上；寫一個假 hash 進去，CLI �
 以切換 Service selector 做藍綠（這裡靠 DR subset 與 `version` label）；
 `implementing-service-mesh/references/istio-patterns.md` 的 retry 範例含 `retryOn: 5xx`（3.4 的【修正】
 正是要拿掉它）；四份的 canary 範例都是
-權重分流（90/10），這裡正式流量的 canary 權重永遠是 0、pilot 靠 `canary=always` cookie。
+權重分流（90/10），這裡權重分流只出現在階段 2／2.9，而且必須先有兩色的
+pin 規則與各 destination 的 cookie（3.4）—— 照抄裸的權重分流，使用者會逐 request 換色。
 `gitops-workflows/scripts/*.py` 需要 python，這台機器跑不了。
 
 ## YAML 註解的密度

@@ -8,27 +8,18 @@
 
 ## Codebase Patterns
 
-> 目前的 run 是 ralph/blue-green-routing（US-110～US-118）：track-a 改成 VS 驅動的分階段 blue/green。
-> spec 是 tasks/prd-blue-green-routing.md，第 1 節的「不要推翻的結論」要先讀。
-> US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
-> （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。
-> app 層 pilot 名單已停用（US-112，[12b]）。發布／回滾 SOP 是 CANARY-COMPLETE.md 第 5、8 章（US-116，[18]：這兩章散文不得出現 canary／stable 角色名）；
-> 6.2／6.4／6.5、第 7、9、10 章、附錄 A 與 guide 裡指向舊 5／8 章小節的引用仍是舊內容（本 run 範圍外）。
-> [17]（US-114／115）：階段靠規則 name 序列判斷；每條規則的欄位是白名單，timeout／retries／port 對照 manifest 的
-> `primary`（階段 2／2.9 沒有它，改看 `split`；[12] 的 `mainRule()` 同理）與 `default`；3.4 每個 yaml 區塊都要是完整 VS、四個階段的範本缺一 FAIL。[17] 不檢查 `split` 權重方向（舊色 100／新色 0 是合法階段 2），文件不要宣稱它擋得住。
-> 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
-> 流程圖 `canary-manual/blue-green-flow.excalidraw`（US-117，[19] 對照 3.4 的階段名稱／param／cookie／Max-Age）：改 3.4 的這些值要一起改圖（`text` 與 `originalText`）；規則清單與版面沒有檢查。
-> 沒有 python 時要看版面：用 node 把元素轉成暫存 SVG，Edge `--headless --screenshot` 截成 PNG 再 Read。
-> 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
-> - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
-> - 同一份 manifest 的多項斷言寫成一支 `XXX_SCRIPT` ＋ 第二個參數選 aspect、`for aspect in ...; do check ...`（見 [12] 的 `VS_SCRIPT`）；
->   規則用 `name` 定位，找不到就 FAIL。期望值能從 ConfigMap 推的（如 `app.context-prefix`）就推，CM 清單傳 `"${TRACK_A_CONFIGMAPS[@]}"`。
->   VS 在 `release/30-virtualservice.yaml`（US-113）：整個 track-a 限一份（layer 檢查）；default 以外的規則
->   每個 match 都要 `uri.prefix` == `app.context-prefix`（[12] uri-prefix）。遷移期間不可整個 apply `release/`（4.4）。
-> - 寫 Istio/Envoy 行為的註解，review 會逐句對官方頁：只寫查得到的（例：說「HTTPRetry 沒有依 method 過濾的欄位」，不說「retry 不分 method」）。
->   `retryOn: reset` 不是「送達前」才重試（Envoy：disconnect/reset/read timeout），已記為 3.4 的殘餘風險。
-> - 斷言除了擋黑名單，也要求「等於目標集合」，否則 `"503"` 之類的值會靜靜通過。
-
+### manifest 與檢查
+- 檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
+  （[14] 刻意不看 VS，兩色各一份 PDB）。接「其餘所有人」的規則在休息／階段 1 是 `primary`、階段 2／2.9 是 `split`。
+- [17] 靠規則 `name` 序列判斷階段，規則欄位是白名單，3.4 每個 yaml 區塊都要是完整 VS、四個階段的範本缺一 FAIL；
+  它不檢查 `split` 權重方向。改 3.4 的階段名／param／cookie／Max-Age 要一起改 `blue-green-flow.excalidraw`
+  （[19]，`text` 與 `originalText`）；看版面用 node 轉暫存 SVG、Edge `--headless --screenshot` 截圖。
+- 新的 `== [n] ==` 區段接在最後一個區段之後、`# --- 總結` 之前。同一份 manifest 的多項斷言寫成一支
+  `XXX_SCRIPT` ＋ 參數選 aspect（見 [12]）；規則用 `name` 定位，找不到就 FAIL；期望值能從 ConfigMap 推就推。
+- 斷言除了擋黑名單，也要求「等於目標集合」。新增前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
+- 反向測要確認 FAIL 的是**目標那一條**（別項先 FAIL 會掩蓋永遠綠燈的項目）；「必須包含某字串」的項目彼此
+  不得是子字串（`track=` 被 `epmm-track=` 滿足）。文件寫「檢查 [n] 擋得住 X」之前，實際做出 X 跑一次。
+- 寫 Istio/Envoy 行為的註解，review 會逐句對官方頁：只寫查得到的。
 
 - **This is NOT a code project.** `dev/k8s` holds Kubernetes/Istio YAML, shell scripts and
   Traditional-Chinese markdown. There is no compiler, no test framework, nothing to build.
@@ -62,13 +53,13 @@
 
 - **`canary-manual/CANARY-COMPLETE.md` is the single source of truth for the target state.**
   Read the relevant section before touching any manifest. Section 3.1 explains how config is
-  loaded (and why the pod currently cannot start), section 3.5 has the complete target
+  loaded, section 3.5 has the complete target
   ConfigMap, and Appendix C is the required-key list with "what it falls back to if omitted".
 
-- **Five documents under `canary-manual/` carry a "已被取代" banner** (`README.md`, `SOP.md`,
+- **Four documents under `canary-manual/` carry a "已被取代" banner** (`README.md`, `SOP.md`,
   `SOP-apply-only.md`, `canary-ops-runbook.md`). Do not follow their operational steps —
   they contain instructions that are known to cause an outage (`replicas: 0`, `rollout undo`).
-  `pilot-run-guide.md` is deliberately kept: its reader is the end user, not operations.
+  `pilot-run-guide.md` is also obsolete (the pilot roster is disabled).
 
 - **YAML comments here explain WHY, at length.** Look at
   `canary-manual/track-a/release/20-deployment-blue.yaml` for the density to match. A key
@@ -78,9 +69,7 @@
 - **Scope is `dev/k8s` only.** The Spring Boot backend is a separate repo at
   `dev/spring_oauth2_backend`. Never edit it.
 
-- **`scripts/validate.sh` 的擴充方式**（US-001 建立）：腳本裡有一個
-  `# 之後的檢查加在這裡` 標記區段，新檢查以 `== [n] 說明 ==` 區段加在那裡、
-  總結區塊之前。helper 的呼叫慣例是 `check "<名稱>" <指令> [參數...]`，指令以
+- **`scripts/validate.sh` 的 helper** 呼叫慣例是 `check "<名稱>" <指令> [參數...]`，指令以
   參數陣列直接執行、**不經過 eval**，所以可以原樣傳一整段帶引號的 `node -e` 斷言。
   需要 pipeline 或 shell 語法時再明確包一層 `bash -c`。
 
@@ -176,18 +165,18 @@
 - **反向測時，先確認改壞的位置真的會被檢查讀到**（例如不在被註解掉的區塊、不在 fence 裡），
   否則「該 FAIL 卻 PASS」看起來像檢查壞了，其實是測錯位置。
 
-### shell／node 的坑（這個 run 踩過的）
+### shell／node 的坑
 - 傳給 `node -e` 的參數以 `-` 開頭會被 node 當成選項吃掉（`bad option`）；測試字串用 `*` 當清單符號。
 - 在 bash 的 `node -e '...'` 或 heredoc 裡寫含 `\s`／`\n` 的 regex 或 template literal，跳脫層數會出乎意料
   （實際比對的是 `s*`、寫進檔案的是真換行）。改 validate.sh 的 JS 片段直接用 Edit 工具；
   含單引號的 node 片段用 Write 寫成 repo 內暫存 .js 再跑、跑完刪掉。
 - 從 validate.sh 抽出 `XXX_SCRIPT` 做反向測時，用 `node -e "$(cat 抽出的.js)" 參數...`；寫成 `node 抽出的.js` 會讓 argv 位移一格（`slice(1)` 拿到檔名）。
 - `GUIDE_FENCE_JS` 包在 bash 單引號裡，在裡面加註解不能出現 ASCII 單引號。
-- 用 node 腳本改 guide 時，要寫進檔案的反斜線（如 ``）會在跳脫層裡消失（實測留下空的 ``）；改完 grep／印出該處確認，必要時用 `String.fromCharCode(92)`。
-- 用 node 寫 ASCII 圖時，行首的 `` 會在跳脫層消失（US-097 實測）；用 `String.fromCharCode(92)` 組，並用 node 量寬度（CJK／全形算 2）確認各行等寬、行數符合驗收條件，否則 review 兩軸都會抓。
-- Bash 工具傳入的 heredoc 裡，連續反斜線可能被減半（US-114：要寫進檔案的 `s` 變成 `s`）。寫完一定 grep 確認，或用 Edit／`String.fromCharCode(92)`。
+- 用 node 腳本改 guide、寫 ASCII 圖時，要寫進檔案的反斜線會在跳脫層裡消失；改完 grep 確認，必要時用
+  `String.fromCharCode(92)`。ASCII 圖用 node 量寬度（CJK／全形算 2）確認各行等寬。
+- Bash 工具傳入的 heredoc 裡，連續反斜線可能被減半。寫完一定 grep 確認，或用 Edit／`String.fromCharCode(92)`。
 - Bash 工具裡不要在 heredoc 前面留 `cat > /dev/null;` 之類讀 stdin 的指令 —— 會卡到 timeout。
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
-- US-118：根目錄 `CLAUDE.md` 的 canary.sh `status`「照舊」已不準（見腳本橫幅）；repo 地圖仍寫 `runtime/`、`canary=always` pilot 路由與 [12] 的 pilot `uri.prefix`。
+（目前沒有。）
