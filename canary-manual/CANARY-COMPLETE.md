@@ -1271,6 +1271,8 @@ kubectl -n $NS delete cm pmc-epmmformquery-canary-pilot   # 停用的 pilot 名�
 **休息 → 階段 1 → 階段 2 → 階段 2.9 → 階段 3**（規則與完整範本在 3.4）。每一步一個 commit，
 **所有動作都只是「改 YAML → commit → push → pipeline apply `release/`」。**
 
+整個流程與回滾路徑的一張圖：[`blue-green-flow.excalidraw`](blue-green-flow.excalidraw)（在 <https://excalidraw.com> 開啟）。
+
 下文假設：目前 VS 是「休息」且正式色是 `blue`，線上是 `1.2.3`，要發 `1.3.0` 到 `green`。
 下一輪角色整組對調（5.7）。路徑與指令都在 `canary-manual/` 底下執行。
 

@@ -3346,6 +3346,100 @@ for chapter in 5 8; do
   check "release-sop chapter $chapter" node -e "$GUIDE_FENCE_JS$SOP_SCRIPT" "$TRACK_A_DOC" "$chapter"
 done
 
+# =============================================================================
+# [19] 流程圖（canary-manual/blue-green-flow.excalidraw）跟 CANARY-COMPLETE.md 3.4 一致（US-117）
+#
+# 這個檢查在防什麼：圖是給「不讀 3.4 的人」看的，它壞掉或過期不會有任何症狀 —— JSON 少一個逗號
+# 要到有人在 excalidraw.com 開啟才發現；3.4 改了 cookie 名／param／Max-Age／階段名稱而圖沒改，
+# 讀圖的人會照舊值操作。期望值全部從 3.4 讀出來（階段表第一欄、yaml 範本的 queryParams 與
+# Set-Cookie），讀不到就 FAIL。另要求第 5 章指向這張圖，改檔名才不會留下死連結。
+# 圖的版面、箭頭與規則清單的內容不在檢查範圍。
+# =============================================================================
+echo "== [19] 發布流程圖：合法的 excalidraw JSON，用詞與數值對得上 3.4 =="
+
+FLOW_SCRIPT='
+const fs = require("fs"), path = require("path"), y = require("js-yaml");
+const [flowFile, docFile] = process.argv.slice(1);
+let failed = false;
+const fail = m => { console.error(m); failed = true; };
+const die = m => { fail(m); process.exit(1); };
+
+let flow;
+try { flow = JSON.parse(fs.readFileSync(flowFile, "utf8")); } catch (e) { die(flowFile + ": 讀不到或不是合法 JSON: " + e.message); }
+if (!flow || flow.type !== "excalidraw") die(flowFile + ": type 要是 excalidraw，實際: " + JSON.stringify(flow && flow.type));
+if (!Array.isArray(flow.elements) || flow.elements.length === 0) die(flowFile + ": elements 是空的。");
+const texts = flow.elements.filter(e => e && e.type === "text" && !e.isDeleted).map(e => String(e.text));
+const all = texts.join("\n");
+
+const lines = fs.readFileSync(docFile, "utf8").split(/\r?\n/);
+const blocks = fenceBlocks(lines);
+const fenced = fencedLines(blocks);
+const head = (i, re) => !fenced.has(i) && re.test(lines[i]);
+const section = prefix => {
+  const start = lines.findIndex((l, i) => head(i, /^#{1,3} /) && l.startsWith(prefix));
+  if (start < 0) die(docFile + ": 找不到 " + prefix + "標題。");
+  let end = start + 1;
+  while (end < lines.length && !head(end, prefix.startsWith("## ") ? /^#{1,2} / : /^#{1,3} /)) end++;
+  return [start, end];
+};
+const [s34, e34] = section("### 3.4 ");
+
+// 階段名稱：3.4 階段表的第一欄
+const table = lines.slice(s34, e34);
+const th = table.findIndex(l => /^\|\s*階段\s*\|/.test(l));
+if (th < 0) die(docFile + ": 3.4 找不到以「| 階段 |」開頭的表格。");
+const states = [];
+for (let i = th + 2; i < table.length && table[i].startsWith("|"); i++) states.push(table[i].split("|")[1].trim());
+if (states.length < 5) die(docFile + ": 3.4 的階段表要有五個階段，只讀到: " + states.join("、"));
+// 每個階段要有一個文字方塊以它的名稱開頭：只比子字串的話，「休息」在說明文字裡到處都是，整個狀態被刪掉也照過
+for (const s of states) {
+  if (!texts.some(t => t.split("\n")[0].trim() === s)) fail(flowFile + ": 沒有第一行是「" + s + "」的文字元素（3.4 的階段名稱）。");
+}
+
+// param 名與 cookie：3.4 yaml 範本裡的 queryParams 與 Set-Cookie
+const params = new Set(), cookies = [];
+for (const b of blocks.filter(b => b.start > s34 && b.start < e34 && /^(yaml|yml)$/i.test(b.open.lang))) {
+  const body = lines.slice(b.start + 1, b.end).map(l => fenceBody(l, b.open)).join("\n");
+  let docs;
+  try { docs = y.loadAll(body); } catch (e) { die(docFile + " 第 " + (b.start + 1) + " 行的區塊: YAML 解析失敗: " + e.reason); }
+  (function walk(o) {
+    if (!o || typeof o !== "object") return;
+    for (const [k, v] of Object.entries(o)) {
+      if (k === "queryParams") Object.keys(v || {}).forEach(p => params.add(p));
+      if (k === "Set-Cookie") cookies.push(String(v));
+      walk(v);
+    }
+  })(docs);
+}
+if (params.size === 0 || cookies.length === 0) die(docFile + ": 3.4 的 yaml 範本讀不到 queryParams 或 Set-Cookie，無從對照。");
+for (const p of params) if (!all.includes(p + "=")) fail(flowFile + ": 圖裡沒有 " + p + "=（3.4 的 query 參數）。");
+const want = { name: new Set(), "Max-Age": new Set(), SameSite: new Set() };
+for (const c of cookies) {
+  want.name.add(c.split("=")[0].trim());
+  for (const k of ["Max-Age", "SameSite"]) {
+    const m = new RegExp(k + "=([A-Za-z0-9]+)").exec(c);
+    if (!m) die(docFile + ": 3.4 的 Set-Cookie 沒有 " + k + ": " + c);
+    want[k].add(m[1]);
+  }
+}
+for (const n of want.name) if (!all.includes(n)) fail(flowFile + ": 圖裡沒有 cookie 名 " + n + "。");
+for (const k of ["Max-Age", "SameSite"]) {
+  for (const v of want[k]) if (!all.includes(k + "=" + v)) fail(flowFile + ": 圖裡沒有 " + k + "=" + v + "（3.4 的值）。");
+  // 反方向：圖裡不得同時留著別的值
+  for (const m of all.matchAll(new RegExp(k + "=([A-Za-z0-9]+)", "g"))) {
+    if (!want[k].has(m[1])) fail(flowFile + ": 圖裡寫了 " + m[0] + "，3.4 是 " + [...want[k]].join("／") + "。");
+  }
+}
+
+const [s5, e5] = section("## 5. ");
+const link = "](" + path.basename(flowFile) + ")";
+const prose = lines.slice(s5, e5).filter((l, i) => !fenced.has(s5 + i)).join("\n").replace(/<!--[\s\S]*?(-->|$)/g, "");
+if (!prose.includes(link)) fail(docFile + ": 第 5 章沒有指向 " + path.basename(flowFile) + " 的連結。");
+process.exit(failed ? 1 : 0);
+'
+
+check "release-flow diagram" node -e "$GUIDE_FENCE_JS$FLOW_SCRIPT" "canary-manual/blue-green-flow.excalidraw" "$TRACK_A_DOC"
+
 # --- 總結 --------------------------------------------------------------------
 echo
 if [ "$FAIL_COUNT" -eq 0 ]; then
