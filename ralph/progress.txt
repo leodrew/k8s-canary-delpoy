@@ -134,3 +134,16 @@ Started: (not yet run)
 - Review round 2：兩軸皆無 hard violation／無阻擋發現
 - Committee：COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nit 未改：圖標題「只改 VirtualService」沒涵蓋 5.1 部署 commit；階段 2 沒畫 3.4 的殘餘風險（進階段 2 前已登入者可能換色）
 ---
+## 2026-12-05 - US-118
+- 寫 tasks/retro-blue-green-routing.md；CLAUDE.md repo 地圖改成 blue/green、更新「最近的 run」；patterns.md 移除只適用本 run 的條目、合併改寫
+- Files changed: CLAUDE.md, ralph/patterns.md, tasks/retro-blue-green-routing.md
+- 上一輪在 feat ＋ R1 修正之後中斷（沒有 .interrupted、沒有 progress 條目）；本輪以 BASE=eb51c91 接續
+- Review R1：發現已在 4a67e93 修正（本輪沒有該輪的明細）
+- Review R2：Standards 0 Important／3 Nit（含一個 smell）；Spec 0 Important／3 Nit。修：APP_TRACK 條目移到「現況不變式」、
+  過時清單補章節號、「新檢查加在哪」的措辭與 patterns.md 對齊、retro 列出未追蹤暫存物（0744204）
+- Committee：COMMITTEE: PASS (3/3 approve, 0 vetoes)。投票後只更正一處我寫錯的事實（「8.4」只有 20-deployment-blue.yaml，
+  不是兩份 Deployment；grep 驗證、validate.sh 通過，未再投票）
+- 沒修的 Nit：過時清單未列 B.3／附錄 C 的 stable/canary 舊字；patterns.md 一條仍寫「US-008 之後還會有…」；
+  patterns.md 精簡掉的 [17] 細節與 retryOn: reset 殘餘風險（validate.sh 註解／3.4 仍有）
+- validate.sh 178 項 ALL PASS。skills-lock.json、.claude/skills/security-audit/、.advtmp*、.tmp-us117/、ralph/_edit.js 未納入任何 commit、未刪
+---

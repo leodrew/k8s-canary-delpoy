@@ -156,7 +156,7 @@
         "bash scripts/validate.sh exits 0"
       ],
       "priority": 118,
-      "passes": false,
+      "passes": true,
       "notes": ""
     }
   ]
