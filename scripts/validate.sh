@@ -1690,7 +1690,7 @@ done
 #   （split 兩個 destination 各自的 x-app-track 要等於自己的 subset）。
 # 規則用 name 找（primary 或 split ／ default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
-echo "== [12] VirtualService：在 release/、uri.prefix 對上 ConfigMap、retry 不含 5xx、不比對 canary=always、primary 只有正式色、不綁 mesh =="
+echo "== [12] VirtualService：在 release/、uri.prefix 對上 ConfigMap、retry 不含 5xx、不比對 canary=always、primary／split 的顏色、不綁 mesh =="
 
 TRACK_A_VS="canary-manual/track-a/release/30-virtualservice.yaml"
 
@@ -2980,7 +2980,7 @@ check "pilot disabled env" node -e "$PILOT_OFF_SCRIPT" env "${TRACK_A_DEPLOYMENT
 assert_cm_key "app.canary.track" '${APP_TRACK:stable}'
 
 # =============================================================================
-# [17] VS 的發布階段辨識與階段 1 不變式（US-114，CANARY-COMPLETE.md 3.4）
+# [17] VS 的發布階段辨識與各階段不變式（US-114／US-115，CANARY-COMPLETE.md 3.4）
 #
 # 這個檢查在防什麼（每一種 kubectl apply 都照收、探針照綠）：
 #   1. VS 停在「不屬於任何階段」的半套狀態（刪了一條、順序錯、規則改名、match 多塞條件）。

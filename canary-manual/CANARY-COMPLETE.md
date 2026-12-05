@@ -274,7 +274,7 @@ a cookie with the TTL will be generated if the cookie is not present."*
 | 休息 | `primary`、`default` | 沒有人。平常狀態，也是回滾的目標 |
 | 1 人工驗證 | `to-green`、`pin-green`、`primary`、`default` | 開過 `?track=green` 的瀏覽器 |
 | 2 權重放量 | `to-green`、`pin-green`、`pin-blue`、`split`、`default` | 另加依權重分到新色的使用者 |
-| 2.9 排空 | 同階段 2，`split` 是新色 100／正式色 0 | 所有新使用者；帶著 `pin-blue` cookie 的人留在舊色到 cookie 到期 |
+| 2.9 排空 | 同階段 2，`split` 是新色 100／正式色 0 | 所有新使用者；帶著 `epmm-track=blue` cookie 的人由 `pin-blue` 留在舊色到 cookie 到期 |
 | 3 完成 | `primary`、`default` 都指向 `green` | 所有人（＝新的休息狀態，`green` 成為正式色） |
 
 #### 規則命名規則
