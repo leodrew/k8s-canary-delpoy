@@ -3412,7 +3412,8 @@ for (const b of blocks.filter(b => b.start > s34 && b.start < e34 && /^(yaml|yml
   })(docs);
 }
 if (params.size === 0 || cookies.length === 0) die(docFile + ": 3.4 的 yaml 範本讀不到 queryParams 或 Set-Cookie，無從對照。");
-for (const p of params) if (!all.includes(p + "=")) fail(flowFile + ": 圖裡沒有 " + p + "=（3.4 的 query 參數）。");
+// 要連前面的 ? 一起比：cookie 名 epmm-track= 本身就含 track=，只比 track= 的話 param 整個被改掉也照過
+for (const p of params) if (!all.includes("?" + p + "=")) fail(flowFile + ": 圖裡沒有 ?" + p + "=（3.4 的 query 參數）。");
 const want = { name: new Set(), "Max-Age": new Set(), SameSite: new Set() };
 for (const c of cookies) {
   want.name.add(c.split("=")[0].trim());
@@ -3429,6 +3430,11 @@ for (const k of ["Max-Age", "SameSite"]) {
   for (const m of all.matchAll(new RegExp(k + "=([A-Za-z0-9]+)", "g"))) {
     if (!want[k].has(m[1])) fail(flowFile + ": 圖裡寫了 " + m[0] + "，3.4 是 " + [...want[k]].join("／") + "。");
   }
+}
+
+// 排空時間在圖上寫成「N 秒」，不帶 Max-Age=，一樣要等於 3.4 的值
+for (const m of all.matchAll(/([0-9]+) *秒/g)) {
+  if (!want["Max-Age"].has(m[1])) fail(flowFile + ": 圖裡寫了 " + m[0] + "，3.4 的 Max-Age 是 " + [...want["Max-Age"]].join("／") + "。");
 }
 
 const [s5, e5] = section("## 5. ");
