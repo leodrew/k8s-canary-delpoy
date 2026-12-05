@@ -17,6 +17,8 @@ skill 這個環境沒有安裝，格式沿用前一份 retro。
 - **流程圖沒有在 excalidraw.com 實際開過**，只用暫存 SVG ＋ Edge 截圖看過版面。
 - **工作目錄裡有不屬於任何故事的改動：** `skills-lock.json`（其他 skill 的 `computedHash` 被清成
   空字串、`version` 改成 2）與 `.claude/skills/security-audit/`。整個 run 都沒有 commit。
+  另有未追蹤、沒有被 ignore 的暫存物：`.advtmp/`（看起來是一份 repo 副本，自帶 `.git`）、`.advtmp_gen.js`、
+  `.tmp-us117/`、`ralph/_edit.js`。`git add -A` 會把它們帶進版控；**未刪**，確認不需要後手動刪除。
 - **仍未回答：** `gateways` 要改成 `ea-pmc` 裡的哪個名字（上一份 retro 就列過）。
 - **Spring repo 後續：** `canary` 套件清掉之後，k8s 端才能拿掉 `app.canary.*`、`APP_TRACK`、
   `APP_CANARY_ENABLED` 與 [12b]（清單在 progress.txt 的 US-112 條目）。

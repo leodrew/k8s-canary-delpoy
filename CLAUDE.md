@@ -69,15 +69,17 @@ bash scripts/validate.sh      # 或 npm run validate
     CANARY-COMPLETE.md B.3）。gateway 跟 BFF 同 namespace，所以同
     namespace 用 SA `default` 的 pod 擋不掉。改 pod template labels 時 AP 的 selector 要同時選得到
     兩色；Deployment 的 `serviceAccountName` 不可拿掉（BFF 會變成 `default`，跟 gateway 同身分）。
+  - 兩色的 `APP_TRACK` 都是 `"stable"`（app 角色名，不是顏色；不可改成 `canary`，理由見 3.8，[12b]）。
+    後端 `canary` 套件清掉之前，`app.canary.*` 這些 key 不能刪。
 - **已知過時、還沒修的東西**（不要把它們當成現況的描述）：
   - `release/30-virtualservice.yaml` 的 `gateways` 仍綁 `istio-system/my-gateway`，但使用者的 gateway 在
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
   - VS 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
     `/gui_epmmFormQueryX`）。這是 3.4 的值，要改得先改 CANARY-COMPLETE.md 3.4。
-  - CANARY-COMPLETE.md 第 1 章分層表、6.2～6.5、第 7、9、10 章、附錄 A、`k8s-ecosystem-guide.md` 與 track-b
-    註解仍有舊的 pilot／stable／canary 內容或舊檔名、舊章節號。
-  - 兩色的 `APP_TRACK` 都是 `"stable"`（app 角色名，不是顏色；不可改成 `canary`，理由見 3.8）。
-    後端 `canary` 套件清掉之前，`app.canary.*` 這些 key 不能刪。
+  - CANARY-COMPLETE.md 第 1 章分層表、6.2、6.4、6.5（6.3 只剩「pilot 帳號」那行註解）、第 7、9、10 章、
+    附錄 A、`k8s-ecosystem-guide.md` 與 track-b 註解仍有舊的 pilot／stable／canary 內容或舊檔名、舊章節號。
+    track-a 註解與 `SOP-apply-only.md` 橫幅的章節號也有過期的（例：兩份 Deployment 說回滾見「8.4」，
+    現在是 8.1；橫幅的「步驟 4a」已不存在）。
   - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅：`promote`／`rollback`／`undo`
     已停用（印原因 ＋ exit 1、不跑 kubectl；檢查 [15] 擋復活，含「搬進 helper 再呼叫」）。
     `status` 唯讀但不可用於發布判斷；`verify` 從叢集內打 Service，而 VS 不綁 mesh，結果不能證明
@@ -235,8 +237,8 @@ bash scripts/validate.sh      # 或 npm run validate
   還沒修完的 Part 不要加（它沒有來源段落，只會 FAIL）。漏加的後果是那個 Part 的來源
   沒有任何保護 —— 陣列空著時 [11] 只印一行說明、不跑任何 check，不會有 FAIL 提醒你。
 
-新檢查加在腳本的 `# 之後的檢查加在這裡` 標記區段、總結區塊之前，開一個
-`== [n] 說明 ==` 區段並寫清楚「這個檢查在防什麼」。
+新檢查接在最後一個區段之後、`# --- 總結` 之前（腳本前段的 `# 之後的檢查加在這裡` 底下只是慣例說明），
+開一個 `== [n] 說明 ==` 區段並寫清楚「這個檢查在防什麼」。
 
 **盡量比對「值」而不只是「key 存在」。** 這個 repo 最危險的一類錯誤是「key 被刪掉之後
 Spring 用自己的預設值頂上」—— 設定看起來還在，行為已經變了。`redirect-uri` 就是標準
