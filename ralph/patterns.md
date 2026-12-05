@@ -12,7 +12,8 @@
 > spec 是 tasks/prd-blue-green-routing.md，第 1 節的「不要推翻的結論」要先讀。
 > US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
 > （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。
-> app 層 pilot 名單已停用（US-112，[12b]）：VS 只剩 primary／default；CANARY-COMPLETE.md 第 5～8 章的舊流程待 US-116 改寫。
+> app 層 pilot 名單已停用（US-112，[12b]）。發布／回滾 SOP 是 CANARY-COMPLETE.md 第 5、8 章（US-116，[18]：這兩章散文不得出現 canary／stable 角色名）；
+> 6.2／6.4／6.5、第 7、9、10 章、附錄 A 與 guide 裡指向舊 5／8 章小節的引用仍是舊內容（本 run 範圍外）。
 > [17]（US-114／115）：階段靠規則 name 序列判斷；每條規則的欄位是白名單，timeout／retries／port 對照 manifest 的
 > `primary`（階段 2／2.9 沒有它，改看 `split`；[12] 的 `mainRule()` 同理）與 `default`；3.4 每個 yaml 區塊都要是完整 VS、四個階段的範本缺一 FAIL。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
@@ -187,9 +188,5 @@
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
-- US-116：第 5 章照 3.4「階段 2／2.9」寫（2.9 套用後等 ≥ Max-Age 28800 秒才進 3；沒有 `epmm-track` cookie 的已登入者在
-  `split` 可能換色一次，是 3.4 記載的殘餘風險，不要寫成「任何人都不會換色」）。CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色
-  （注意兩色 `APP_TRACK` 都是 `stable`，ping／UserInfo 回的 track 分不出顏色）；4.1 (3) 預檢註解仍拿「cookie 比對（L7）」當理由；
-  `canary.sh` 停用訊息仍提 `APP_CANARY_ENABLED` 排空流程；
-  4.4 回滾段要補一句：發布 pipeline（apply `release/`）要暫停到 `git revert` 之後（US-113 committee nit）。
-- US-118：根目錄 `CLAUDE.md` 的 repo 地圖仍寫 `runtime/`、`canary=always` pilot 路由與 [12] 的 pilot `uri.prefix`。
+- US-117：「第 5 章開頭加一行指向流程圖」會落在 [18] 掃描範圍；回滾是「revert 這一輪所有 VS 階段 commit」（8.1），圖要一致。
+- US-118：根目錄 `CLAUDE.md` 的 canary.sh `status`「照舊」已不準（見腳本橫幅）；repo 地圖仍寫 `runtime/`、`canary=always` pilot 路由與 [12] 的 pilot `uri.prefix`。

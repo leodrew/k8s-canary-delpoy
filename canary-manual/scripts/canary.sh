@@ -3,7 +3,7 @@
 # ⚠ **已被 CANARY-COMPLETE.md 取代**（../CANARY-COMPLETE.md）。
 #   內容保留供對照，但發布與關閉流程一律以總集手冊第 5、8 章為準。
 #   這支腳本仍假設 stable／canary 名稱，status 在新命名下不可用於發布判斷（它用 app label 查，
-#   列得出 -blue／-green，但 config-version 欄已不存在，也不顯示哪一色是正式色、x-app-track 是什麼）。
+#   列得出 -blue／-green，但 config-version 欄已不存在，也不顯示 x-app-track；哪一色是正式色要自己從 VS 權重那段推）。
 #
 #   - promote / rollback / undo 已停用（執行只會印出原因並 exit 1，不跑任何 kubectl）：
 #     promote 與 rollback 都以「canary replicas → 0」收尾，還握著 canary cookie 的人

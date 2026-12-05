@@ -1687,6 +1687,7 @@ subset。兩色的 `replicas` 固定相等且 ≥ 2（3.7），validate.sh 的�
 ```bash
 git log --oneline -- track-a/release/
 git revert <5.1 部署新版的 commit>     # ConfigMap 與 Deployment 一起還原
+bash ../scripts/validate.sh            # 沒過就不要 push
 git push                               # 重跑 pipeline apply
 
 # 驗證 image 與 ConfigMap 一起回去了
