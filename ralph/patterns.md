@@ -17,6 +17,8 @@
 > [17]（US-114／115）：階段靠規則 name 序列判斷；每條規則的欄位是白名單，timeout／retries／port 對照 manifest 的
 > `primary`（階段 2／2.9 沒有它，改看 `split`；[12] 的 `mainRule()` 同理）與 `default`；3.4 每個 yaml 區塊都要是完整 VS、四個階段的範本缺一 FAIL。[17] 不檢查 `split` 權重方向（舊色 100／新色 0 是合法階段 2），文件不要宣稱它擋得住。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
+> 流程圖 `canary-manual/blue-green-flow.excalidraw`（US-117，[19] 對照 3.4 的階段名稱／param／cookie／Max-Age）：改 3.4 的這些值要一起改圖（`text` 與 `originalText`）；規則清單與版面沒有檢查。
+> 沒有 python 時要看版面：用 node 把元素轉成暫存 SVG，Edge `--headless --screenshot` 截成 PNG 再 Read。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
 > - 同一份 manifest 的多項斷言寫成一支 `XXX_SCRIPT` ＋ 第二個參數選 aspect、`for aspect in ...; do check ...`（見 [12] 的 `VS_SCRIPT`）；
@@ -188,5 +190,4 @@
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
-- US-117：「第 5 章開頭加一行指向流程圖」會落在 [18] 掃描範圍；回滾是「revert 這一輪所有 VS 階段 commit」（8.1），圖要一致。
 - US-118：根目錄 `CLAUDE.md` 的 canary.sh `status`「照舊」已不準（見腳本橫幅）；repo 地圖仍寫 `runtime/`、`canary=always` pilot 路由與 [12] 的 pilot `uri.prefix`。

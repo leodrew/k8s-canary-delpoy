@@ -125,3 +125,12 @@ Started: (not yet run)
   canary.sh 的 "config-version 欄已不存在" 實為 label 不存在、欄位空白；CANARY-COMPLETE.md 6.2/6.4/6.5、7、9、10、附錄 A 仍是舊 pilot 內容。
 - 工作目錄裡原本就有的 skills-lock.json 修改與 .claude/skills/security-audit/ 沒有納入任何 commit。
 ---
+## 2026-12-05 - US-117
+- 產出 canary-manual/blue-green-flow.excalidraw（五個狀態＋規則清單、前進／回滾箭頭、下一輪迴圈、階段 2 決策路徑、兩個警示、cookie 證據區塊）；第 5 章開頭加連結；validate.sh 新增 [19]
+- 做法：照 excalidraw skill 的版面方法，座標逐一手寫；用一次性 node 腳本只補樣板欄位（已刪，不進版控）。python 渲染器跑不了，改用暫存 SVG ＋ Edge headless 截圖目視檢查版面。尚未在 excalidraw.com 實際開啟過 —— 需要人工確認
+- Files changed: canary-manual/blue-green-flow.excalidraw, canary-manual/CANARY-COMPLETE.md, scripts/validate.sh
+- 反向測（副本）：壞 JSON、type 改掉、elements 空、cookie 名／param／SameSite／Max-Age／「秒」改掉、刪掉狀態方塊、改 3.4 階段名／Max-Age、拿掉第 5 章連結 → 全部 FAIL；原檔 PASS
+- Review round 1：Standards／Spec 各 1 個實質發現（同一個）：`track=` 檢查被 cookie 名 `epmm-track=` 滿足、永遠不 FAIL → 改比 `?track=`；另改階段 1 方塊措辭（開過 ?track=green 的瀏覽器）、階段 2／2.9 規則清單補 add Set-Cookie、放量條件補「流量足夠」、「N 秒」也對照 Max-Age。smell（[17]～[19] 章節定位重複）判斷題未改
+- Review round 2：兩軸皆無 hard violation／無阻擋發現
+- Committee：COMMITTEE: PASS (3/3 approve, 0 vetoes)。Nit 未改：圖標題「只改 VirtualService」沒涵蓋 5.1 部署 commit；階段 2 沒畫 3.4 的殘餘風險（進階段 2 前已登入者可能換色）
+---
