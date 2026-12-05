@@ -92,3 +92,14 @@ Started: (not yet run)
 - 未處理的 nit／觀察：3.4「修正的理由」沒有自己的小標；3.4 說 [12] 也靠 name 判斷階段（其實 [12] 只定位規則）；[17] 不看 spec.exportTo／spec.tls；epmm-track 只在 ?track= 時重發，連續操作超過 Max-Age 仍會換色（同 3.3 的親和 cookie 殘餘風險，US-115／116 可補一句）；Istio proto 說 add「will create a comma-separated list of values」，上線到階段 1 要照 3.4 用 curl -i 確認兩個 set-cookie 各自完整。
 - Learnings: 見 patterns.md（[17] 的結構、US-115 要處理 primary 相依、heredoc 反斜線減半）。
 ---
+
+## 2026-12-05 - US-115
+- 開工時有 ralph/.interrupted（base=a76cfd7，寫於 US-114 完成之後 1 秒）：US-114 已完整提交且 passes，所以本故事 BASE 取開工時的 HEAD（93a4fef），標記已刪。
+- CANARY-COMPLETE.md 3.4 加入階段 2（90／10）與 2.9（0／100）完整 VS 範本、pin 兩色與 consistentHash 的理由、2.9 保留 pin 正式色、進階段 3 前至少等 Max-Age 28800 秒、兩種殘餘換色風險、「回滾與設計理由」小標。
+- validate.sh [17] 支援階段 2／2.9（checkDestination／checkHeaders／checkSplit），範本要求四個階段都在；[12] 在沒有 primary 時改看 split（含各 destination 的 x-app-track）。manifest 未改（仍是休息）。
+- Files: canary-manual/CANARY-COMPLETE.md, scripts/validate.sh, ralph/patterns.md
+- 反向測（repo 內暫存副本，階段 2 與 2.9 各一輪）：刪 pin-blue、刪 pin-green、pin-blue 排到 split 後、split 兩個 Set-Cookie 對調、weight 總和 90、Set-Cookie 放規則層級（搬上去／多加一個）、某 destination 沒 cookie、cookie 寫在 set、Strict、Max-Age=3600、weight 缺、只剩一個 destination、兩個同色、destination x-app-track 錯、pin-blue 指到 green、pin-blue regex 比對 green、pin-blue 發 cookie、default 指新色、split 缺 retries、split match 多 headers；範本端 weight 總和 90、缺 2.9、缺 2 —— 全部 FAIL。兩個範本當 manifest 時 [12]、[17] PASS。
+- Review round 1：Standards 無硬違規（階段表把規則名寫成 cookie、[17] 檔頭與 [12] 標題過時 → 已修）；Spec 無缺漏，指出殘餘換色風險需要使用者接受。Round 2：兩軸皆無缺漏，只剩判斷題。
+- COMMITTEE: PASS (3/3 approve, 0 vetoes)
+- 需要人決定：PRD 目標寫「任何階段都不會讓已登入的使用者在 request 之間換色」，但依 spec 的規則形狀（primary 不發 epmm-track），休息／階段 1 就登入的人進 split 時可能換色一次（2.9 是全部），連續操作超過 8h 的人 cookie 到期後也可能換色。要擋第一種得讓階段 1 的 primary 也發正式色 cookie（改 spec 與 [17]）。
+---

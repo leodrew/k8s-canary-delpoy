@@ -13,8 +13,8 @@
 > US-110 已改名為 blue/green。檢查裡不寫死顏色：顏色集合推自 Deployment 的 version label，正式色推自 VS `default` 規則
 > （[12] colors；[14] 刻意不看 VS，兩色各一份 PDB）；VS subset 必須是其中一色，兩色對稱在 [13b]。
 > app 層 pilot 名單已停用（US-112，[12b]）：VS 只剩 primary／default；CANARY-COMPLETE.md 第 5～8 章的舊流程待 US-116 改寫。
-> [17]（US-114）：階段靠規則 name 序列判斷；每條規則的 match／headers 是白名單，timeout／retries／port 對照 manifest 的
-> `primary`／`default`，pin regex 要等於固定形式，3.4 的每個 yaml 區塊都要是完整 VS 且能歸類。階段 2／2.9 目前一律 FAIL。
+> [17]（US-114／115）：階段靠規則 name 序列判斷；每條規則的欄位是白名單，timeout／retries／port 對照 manifest 的
+> `primary`（階段 2／2.9 沒有它，改看 `split`；[12] 的 `mainRule()` 同理）與 `default`；3.4 每個 yaml 區塊都要是完整 VS、四個階段的範本缺一 FAIL。
 > 新增斷言前先看手冊裡有沒有程序（回滾、緊急手段）會產生它要擋的狀態。
 > 沒有帳本，事實依據是 CANARY-COMPLETE.md；這是 manifest run，下面「改 manifest 就要加檢查」的條目全部適用。
 > - 新的 `== [n] ==` 區段實際上接在最後一個區段之後、`# --- 總結` 之前（[10]～[12] 都在那裡；頂端的「之後的檢查加在這裡」只是說明）。
@@ -187,9 +187,8 @@
 
 ## 留給特定帳本列的提醒（修到那一列時照做；做完就把該條刪掉）
 
-- US-115：拿掉 [17] 的「不變式尚未實作」擋板與 3.4 階段表下的「還沒寫」附註。階段 2 的 VS 沒有 `primary`：[17] 的 `ref`
-  與 [12]（uri-prefix／retry／colors／default-timeout 都 `rule("primary")`）要改取得到的規則，3.4「timeout／retries 對照」一併調整。
-- US-116：CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色
+- US-116：第 5 章照 3.4「階段 2／2.9」寫（2.9 套用後等 ≥ Max-Age 28800 秒才進 3；沒有 `epmm-track` cookie 的已登入者在
+  `split` 可能換色一次，是 3.4 記載的殘餘風險，不要寫成「任何人都不會換色」）。CANARY-COMPLETE.md 第 5～8 章仍用 stable/canary 當角色名（靠第 0 章的對照註），6.1 的 `x-app-track` 預期值要改成顏色
   （注意兩色 `APP_TRACK` 都是 `stable`，ping／UserInfo 回的 track 分不出顏色）；4.1 (3) 預檢註解仍拿「cookie 比對（L7）」當理由；
   `canary.sh` 停用訊息仍提 `APP_CANARY_ENABLED` 排空流程；
   4.4 回滾段要補一句：發布 pipeline（apply `release/`）要暫停到 `git revert` 之後（US-113 committee nit）。
