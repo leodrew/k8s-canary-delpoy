@@ -2,16 +2,17 @@
 # =============================================================================
 # ⚠ **已被 CANARY-COMPLETE.md 取代**（../CANARY-COMPLETE.md）。
 #   內容保留供對照，但發布與關閉流程一律以總集手冊第 5、8 章為準。
+#   這支腳本仍假設 stable／canary 名稱，blue／green 改名之後 status 在新命名下不可用。
 #
 #   - promote / rollback / undo 已停用（執行只會印出原因並 exit 1，不跑任何 kubectl）：
 #     promote 與 rollback 都以「canary replicas → 0」收尾，還握著 canary cookie 的人
 #     會吃 503 UH 直到 cookie 過期（8.2）；undo 是 8.3 列為絕對不要做的動作
 #     （還原 pod template 但不還原固定名稱的 ConfigMap，沒有錯誤訊息）。
-#     promote 改照第 5 章步驟 4a、關閉 canary 改照 8.1／8.2、promote 之後的回滾改照 8.4（git revert）。
+#     發布與放量改照第 5 章（改 VS 的規則）、任一階段回滾改照 8.1（git revert）。
 #   - deploy / cleanup 行為沒有改，但它們仍假設 US-008 之前的版本化 ConfigMap
 #     （pmc-epmmformquery-config-<版本> ＋ config-version annotation）—— 跟現在 track-a 的
-#     固定名稱 -stable／-canary ＋ config-hash 對不上，不要用；改照第 5 章用 git ＋ apply。
-#   - status 是唯讀的，照舊可用。verify 也沒有改，但它從叢集內直接打 Service，而 3.4 的
+#     固定名稱 -blue／-green ＋ config-hash 對不上，不要用；改照第 5 章用 git ＋ apply。
+#   - status 是唯讀的，但查的是改名前的物件名稱。verify 也沒有改，但它從叢集內直接打 Service，而 3.4 的
 #     VirtualService 不綁 mesh —— 內部呼叫本來就不套用 cookie 路由，結果不能證明 pilot 路由有效。
 #   這個停用由 scripts/validate.sh 的檢查 [15] 擋住被改回去。
 # =============================================================================
@@ -22,11 +23,11 @@
 #
 # 用法：
 #   ./canary.sh deploy 1.3.0     # 【過時】仍假設版本化 ConfigMap（見腳本開頭橫幅），不要用
-#   ./canary.sh status           # 看兩軌各是什麼版本、幾個 pod、權重多少
+#   ./canary.sh status           # 【過時】仍假設 stable／canary 名稱，在新命名下不可用
 #   ./canary.sh verify           # 驗證 cookie 路由（從叢集內打，見腳本開頭橫幅）
-#   ./canary.sh promote          # 【已停用】改照 CANARY-COMPLETE.md 第 5 章步驟 4a
-#   ./canary.sh rollback         # 【已停用】改照 CANARY-COMPLETE.md 8.1／8.2
-#   ./canary.sh undo             # 【已停用】改照 CANARY-COMPLETE.md 8.4（git revert）
+#   ./canary.sh promote          # 【已停用】改照 CANARY-COMPLETE.md 第 5 章
+#   ./canary.sh rollback         # 【已停用】改照 CANARY-COMPLETE.md 8.1
+#   ./canary.sh undo             # 【已停用】改照 CANARY-COMPLETE.md 8.1（git revert）
 #   ./canary.sh cleanup          # 【過時】仍假設版本化 ConfigMap（見腳本開頭橫幅），不要用
 #
 # 【以下是 US-008 之前的設計，留作對照】ConfigMap 是版本化的，所以 deploy 和 promote 都會同時處理三個地方：
@@ -144,17 +145,17 @@ disabled() {
 
 cmd_promote() {
   disabled "promote 以 canary replicas=0 收尾，還握著 canary cookie 的人會吃 503 UH 直到 cookie 過期（8.2）；它也還在改版本化 ConfigMap 的名字與 config-version，跟現在的固定名稱 ConfigMap 對不上" \
-    "第 5 章步驟 4a（先讓 canary 變無害、排空之後才縮）"
+    "第 5 章（改 VS 分階段放量，階段 3 讓新色成為正式色；兩色 replicas 都不動）"
 }
 
 cmd_rollback() {
   disabled "rollback 直接把 canary 縮成 0，還握著 canary cookie 的人會吃 503 UH 直到 cookie 過期（8.2）" \
-    "8.1 第 1 張牌與 8.2（image 改回 stable 版 + APP_CANARY_ENABLED=false、replicas 維持 1，排空之後才縮）"
+    "8.1（git revert VS 的階段 commit 回到休息、指向舊正式色；不動 Deployment）"
 }
 
 cmd_undo() {
   disabled "undo 會還原 pod template（含舊的 config-hash）卻不還原固定名稱的 ConfigMap，pod 用舊 annotation 掛到新設定、沒有錯誤訊息（8.3 列為絕對不要做）" \
-    "8.4（git revert promote 的 commit 再 apply）"
+    "8.1（回滾流量）與 8.4（git revert 部署 commit 再 apply）"
 }
 
 cmd_cleanup() {

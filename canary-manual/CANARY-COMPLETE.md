@@ -27,9 +27,9 @@
 發 `canary=always` cookie，VS 也不比對它。目前 VS 只有指向正式色的規則，新版那一色接不到
 gateway 流量。
 
-> **⚠ 第 5～8 章仍是舊的 pilot 流程（stable ＝ 正式色、canary ＝ 另一色），尚未改寫，不要照著做。**
-> 第 1 章第 ② 層、第 9、10 章與附錄 A 裡提到 pilot 名單、cookie 分流、驅逐的段落同樣是舊機制的描述；
-> `pilot-run-guide.md` 也已失效。
+> 發布走第 5 章、回滾走第 8 章。**⚠ 第 6.2、6.4、6.5 節與第 7 章仍是舊的 pilot 流程（stable ＝ 正式色、
+> canary ＝ 另一色），尚未改寫，不要照著做。** 第 1 章第 ② 層、第 9、10 章與附錄 A 裡提到 pilot 名單、
+> cookie 分流、驅逐的段落同樣是舊機制的描述；`pilot-run-guide.md` 也已失效。
 
 ```
    所有使用者 ──────▶ VirtualService ──────▶ blue（正式色）
@@ -1106,7 +1106,7 @@ kubectl -n $NS get pod -l app=pmc-epmmformquerygui \
 # (2) 叢集有沒有裝 istio-cni？（決定 namespace 能不能上 restricted PSS，見附錄 B）
 kubectl -n istio-system get daemonset | grep -i cni || echo "  沒有 istio-cni"
 
-# (3) Service 的 port 有 name 與 appProtocol 嗎？沒有的話 cookie 比對（L7）不會生效
+# (3) Service 的 port 有 name 與 appProtocol 嗎？沒有的話 VS 的 cookie／?track= 比對（L7）不會生效
 kubectl -n $NS get svc pmc-epmmformquerygui-svc -o jsonpath='{.spec.ports[0]}'; echo
 
 # (4) 全部 dry-run（server 端會驗 CRD schema，client 端不會）
@@ -1229,7 +1229,9 @@ kubectl apply -f track-a/base/
 ```
 
 **回滾（只在第 6 步之前可行，舊 Deployment 與 ConfigMap 還在叢集裡）。** 順序同樣是先加 subset、
-再改 VS、最後拿掉多的 subset；舊的 DR／VS 從遷移前的 commit 取出，**不要** apply 舊的 `release/`：
+再改 VS、最後拿掉多的 subset；舊的 DR／VS 從遷移前的 commit 取出，**不要** apply 舊的 `release/`。
+**開始之前先暫停會 apply `release/` 的發布 pipeline**，到下面的 `git revert` 推上去之後才恢復：在那之前
+repo 裡的 VS 還指向 `blue`，pipeline 一跑就把剛指回舊 subset 的 VS 蓋掉。
 
 ```bash
 OLD=<遷移前的 commit>
@@ -1265,115 +1267,183 @@ kubectl -n $NS delete cm pmc-epmmformquery-canary-pilot   # 停用的 pilot 名�
 
 ## 5. 每次發布
 
-> **⚠ 本章到第 8 章仍是已停用的 pilot 名單流程（3.8），尚未改寫，不要照著做。**
+一次發布 ＝ 部署新版到閒置色，然後讓 `release/30-virtualservice.yaml` 依序走過
+**休息 → 階段 1 → 階段 2 → 階段 2.9 → 階段 3**（規則與完整範本在 3.4）。每一步一個 commit，
+**所有動作都只是「改 YAML → commit → push → pipeline apply `release/`」。**
 
-> 以下步驟以 **`blue` ＝ 正式色、`green` ＝ 部署新版的那一色** 撰寫（文中的 stable／canary 指這兩個角色）。
+下文假設：目前 VS 是「休息」且正式色是 `blue`，線上是 `1.2.3`，要發 `1.3.0` 到 `green`。
+下一輪角色整組對調（5.7）。路徑與指令都在 `canary-manual/` 底下執行。
 
-假設線上是 `1.2.3`，要發 `1.3.0`。**所有動作都只是「改 YAML + apply」。**
+| 步驟 | 這個 commit 改什麼 | VS 狀態 | 進下一步的條件 |
+|---|---|---|---|
+| 5.1 部署新版 | `green` 的 ConfigMap／Deployment | 休息（不動） | `green` 的 rollout 完成 |
+| 5.2 階段 1 | 只改 VS | `to-green`、`pin-green`、`primary`、`default` | 人工驗證簽核通過，含完整登入 |
+| 5.3 階段 2 | 只改 VS（每次放量一個 commit） | `to-green`、`pin-green`、`pin-blue`、`split`、`default` | 新色的錯誤率跟舊色同數量級 |
+| 5.4 階段 2.9 | 只改 VS | 同上，`split` 為 `blue` 0／`green` 100 | 套用到叢集起**至少 28800 秒** |
+| 5.5 階段 3 | 只改 VS | 休息，指向 `green` | 這一輪結束 |
 
-### 步驟 0｜開分支
+**任一步出問題，照 8.1 回滾。** 不要在某個階段上直接手改規則「修一下」。
 
-```bash
-git checkout -b release/1.3.0
-```
-
-### 步驟 1【改動】canary 的設定與 image
-
-改 `track-a/release/11-configmap-green.yaml`：
-把新版需要的設定差異寫進去（多數版本這一步沒有任何改動，直接跳過）。
-
-改 `track-a/release/21-deployment-green.yaml`：
-
-```yaml
-  replicas: 2                                          # 固定，不用改
-  ...
-        image: your-registry/pmc-epmmformquerygui:1.3.0   # 唯一的版本號
-        env:
-          - name: APP_CANARY_ENABLED
-            value: "true"                              # 確認是 true
-```
-
-重算 hash 並確認：
+驗證指令共用的變數。**一律從 gateway 外面打**：VS 不綁 `mesh`，叢集內呼叫不套用路由規則（6.1）。
 
 ```bash
-./scripts/sync-config-hash.sh                # 回寫兩個 config-hash annotation
-git diff --stat                              # 應該只有 11-configmap 與 21-deployment
-grep -n '1\.3\.0\|1\.2\.3' track-a/release/21-deployment-green.yaml
-#   → 只能看到一個 1.3.0（image），不能有殘留的 1.2.3
+URL="https://myapp.example.com/gui_epmmFormQuery/"
+hdr() { curl -sSi "$@" | grep -iE '^(x-app-track|set-cookie):'; }
 ```
 
-**ConfigMap 與 Deployment 的改動必須在同一個 commit。** 這是回滾能運作的前提。
+每次 push 之後先確認 pipeline 的 apply 成功、`curl` 看到的是新規則（設定推到 gateway 需要一點時間），
+再開始驗證或計時。
+
+### 5.1 休息狀態：部署新版到 `green`
+
+前置：`30-virtualservice.yaml` 是休息狀態且 `default` 指向 `blue`。這時 `green` 接不到 gateway 流量，
+改它不影響使用者。**`green` 上原本是上一版**：這一步一做，就不能再靠改 VS 退回上一版了。
+
+1. `release/21-deployment-green.yaml` 的 `image` 改成 `1.3.0`。
+2. `release/11-configmap-green.yaml`：從目前正式色（`blue`）的 `data` 出發，通常不用改。
+   這一版需要兩色設定不同時（3.5.1 允許的 key），validate.sh 的檢查 [8] 目前要求兩份逐字相同 ——
+   要在同一個 commit 把那條斷言改寫成「只有那幾個 key 可以不同」。**不要為了通過檢查去改正式色的 ConfigMap**，
+   那會滾動重啟正在服務的 pod。
+3. 重算 hash、跑閘門、commit。**ConfigMap 與 Deployment 的改動必須在同一個 commit**（2.2）。
 
 ```bash
-git commit -am "release: deploy pmc-epmmformquerygui 1.3.0 to canary"
+bash ../scripts/sync-config-hash.sh
+bash ../scripts/validate.sh
+git diff --stat                      # 只應該有 green 的檔案
+git commit -am "release: pmc-epmmformquerygui 1.3.0 部署到 green（VS 不動）"
+git push
 ```
-
-### 步驟 2【驗證】cookie 路由真的有效
-
-**這一步沒過就不要往下走。** 指令見第 6.1 節。
-
-### 步驟 3｜請使用者做 pilot run
-
-1. 把帳號加進 `track-a/runtime/05-configmap-canary-pilot.yaml` → commit → apply → 等 ≤ 90 秒
-2. 把 `pilot-run-guide.md` 發給驗證人員
-3. 期間盯著 canary 的 log：
 
 ```bash
-kubectl -n ea-pmc logs -l version=green -c app --tail=100 -f
-kubectl -n ea-pmc logs -l version=green -c app | grep 'canary EVICT_TO_STABLE'
+kubectl -n ea-pmc rollout status deploy/pmc-epmmformquerygui-green
+kubectl -n ea-pmc get pod -l version=green \
+  -o custom-columns='NAME:.metadata.name,IMAGE:.spec.containers[?(@.name=="app")].image'
+hdr "$URL"                           # x-app-track: blue（流量沒有任何改變）
 ```
 
-### 步驟 4a【改動】簽核通過 → promote
+**進階段 1 的條件：** `rollout status` 成功、pod 的 image 是 `1.3.0`。探針目前無條件通過（3.6），
+所以這只代表 pod 起來了，不代表 app 是好的 —— 那要靠階段 1。
+部署與改 VS **分成兩次發布**：apply 不會等 pod Ready（第 2 章）。
 
-> **promote 不是「stable 換 image、canary 縮到 0」。**
-> 縮到 0 會讓還握著 cookie 的人吃 503 —— 跟「canary 不通過」那條路徑是同一個坑。
-> 正確做法是**讓 canary 變成無害**，兩色的 `replicas` 都不動（3.7）。
+### 5.2 階段 1：人工驗證
 
-**第 1 個 commit —— promote：**
+把 `30-virtualservice.yaml` 換成 3.4「階段 1」範本。相對於休息狀態，是在 `primary` 前面加兩條規則：
 
-1. 把 `11-configmap-green.yaml` 的 `data:` 整段複製進 `10-configmap-blue.yaml`
-2. `20-deployment-blue.yaml` 的 `image` 改成 `1.3.0`
-3. `21-deployment-green.yaml` 的 `APP_CANARY_ENABLED` 改成 `"false"`，**`replicas` 維持 2**
-4. `./scripts/sync-config-hash.sh`
-5. commit → apply
+- `to-green`：`?track=green` → `green`，並用 `headers.response.add` 發 `epmm-track=green`
+- `pin-green`：cookie `epmm-track=green` → `green`
+
+`primary`、`default` 不動（仍指向 `blue`）。
 
 ```bash
-# 確認兩份 ConfigMap 的 data 已經一致
-diff <(yq '.data."application.yml"' track-a/release/10-configmap-blue.yaml) \
-     <(yq '.data."application.yml"' track-a/release/11-configmap-green.yaml) \
-  && echo "OK: 兩軌設定一致"
+git commit -am "release: 1.3.0 階段 1（?track=green 人工驗證）"
+git push
 ```
-
-此刻的狀態：兩軌跑同一版程式、同一份設定。**還握著 cookie 的人不會有任何感覺**，
-而且 `CanaryEvictionFilter` 看到 `enabled=false`，會在他們下一次頁面導航時清 cookie + 302 回 stable。
-
-**排空確認（隔天，或確認沒人帶 cookie 之後）：** `green` **不縮容** —— 兩色 `replicas` 固定相等且 ≥ 2（3.7）。
 
 ```bash
-# 確認已經排空：canary pod 最近沒有服務任何請求
-kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-green -c app --since=30m | grep -c 'GET /gui_epmmFormQuery'
-# 0 = 沒人在上面了
-
-# 也可以用 Istio metrics 確認
-# sum(rate(istio_requests_total{destination_version="green"}[10m]))
+hdr "$URL"                                   # x-app-track: blue，沒有 epmm-track
+hdr "$URL?track=green"                       # x-app-track: green ＋ set-cookie: epmm-track=green; ...
+hdr -H "Cookie: epmm-track=green" "$URL"     # x-app-track: green，不會再發 epmm-track
 ```
 
-確認為 0（或已過 8 小時的 cookie Max-Age）之後，這一輪發布結束。
+app 自己有發 cookie 的回應上（例如開始登入的那個 302），app 的 `set-cookie` 與 `epmm-track` 那一行要
+**各自完整**；只剩 `epmm-track` 就是被寫成了 `set`（3.4），立刻回滾。
 
-### 步驟 4b【改動】簽核不通過 → 關掉 canary
+測試人員開 `https://myapp.example.com/gui_epmmFormQuery/?track=green`，**走完一次完整登入**
+（callback 不帶 `?track`，靠 `pin-green` 留在新色），再驗功能。F12 的 XHR／JS 回應都應該是
+`x-app-track: green`。外部 API 的注意事項見附錄 A.3。要回到舊版就清掉 `epmm-track` cookie。
 
-**同樣不是 `replicas: 0`。** 見第 8 章。
+**進階段 2 的條件：** 驗證人員簽核；登入、登出、主要功能正常；`green` 的 log 沒有新的錯誤。
+簽核不通過 → 8.1。
 
-### 步驟 5【改動】promote 之後才發現問題 → 回滾
+### 5.3 階段 2：權重放量
+
+換成 3.4「階段 2」範本。相對於階段 1：加 `pin-blue`（排在 `split` 之前），`primary` 換成 `split`
+（`blue` 90／`green` 10，兩個 destination 各自發自己那色的 cookie），`default` 仍指向 `blue`。
 
 ```bash
-git log --oneline -- track-a/release/
-git revert <promote 那個 commit 的 sha>     # ConfigMap 與 Deployment 一起還原
-git push                                    # 重跑 pipeline 的 apply
+git commit -am "release: 1.3.0 階段 2（green 10%）"
+git push
 ```
 
-**不要用 `kubectl rollout undo`** —— 它只還原 pod template，ConfigMap 的內容已經是新的，
-pod 會用舊 annotation 重啟卻掛到新設定。見第 8.3 節。
+```bash
+# 不帶 cookie：多打幾次，比例大致符合權重，而且每一次 x-app-track 與 epmm-track 是同一色
+for i in $(seq 1 20); do hdr "$URL" | grep -iE '^x-app-track|epmm-track=' | tr -d '\r' | paste -sd' ' -; done
+hdr -H "Cookie: epmm-track=blue" "$URL"      # 一定是 blue，不發新的 epmm-track
+hdr -H "Cookie: epmm-track=green" "$URL"     # 一定是 green
+```
+
+放量 ＝ 改 `split` 的兩個 `weight`（加起來 100），**每改一次一個 commit**
+（`release: 1.3.0 階段 2（green 50%）`），改完重跑上面的驗證。
+
+進階段 2 的那一刻，瀏覽器裡沒有 `epmm-track` 的已登入使用者可能換色一次（要重新登入）——
+這是 3.4 記載的殘餘風險，發布公告時要先講。
+
+**下一次放量／進階段 2.9 的條件：** 在目前的比例觀察到足夠的流量，且 `green` 的錯誤率跟 `blue` 同數量級：
+
+```
+sum(rate(istio_requests_total{destination_version="green",response_code=~"5.."}[5m]))
+  / sum(rate(istio_requests_total{destination_version="green"}[5m]))
+```
+
+### 5.4 階段 2.9：排空
+
+換成 3.4「階段 2.9」範本。跟階段 2 只差 `split` 的權重：`blue` 0、`green` 100。**`pin-blue` 要留著**，
+`default` 仍指向 `blue`。
+
+```bash
+git commit -am "release: 1.3.0 階段 2.9（排空 blue）"
+git push
+```
+
+```bash
+hdr "$URL"                                   # x-app-track: green ＋ epmm-track=green（多打幾次都一樣）
+hdr -H "Cookie: epmm-track=blue" "$URL"      # x-app-track: blue —— pin-blue 還在
+date                                         # 記下確認規則生效的時間，從這裡起算
+```
+
+**進階段 3 的條件：** 從 2.9 套用到叢集起**至少 28800 秒**（＝ `Max-Age` ＝ session timeout 8h，理由見 3.4）。
+用 `sum(rate(istio_requests_total{destination_version="blue"}[10m]))` 輔助判斷還有沒有人在舊色，
+但指標歸零**不能**用來縮短等待：沒在操作的使用者 session 還活著。
+
+### 5.5 階段 3：完成
+
+換成 3.4「休息」範本，但**指向新色**：`primary` 與 `default` 的 `subset`、`primary` 的 `x-app-track`
+都改成 `green`。`to-*`、`pin-*`、`split` 全部拿掉。
+
+```bash
+git commit -am "release: 1.3.0 階段 3（green 成為正式色）"
+git push
+```
+
+```bash
+hdr "$URL"                                   # x-app-track: green，沒有 epmm-track
+hdr -H "Cookie: epmm-track=blue" "$URL"      # x-app-track: green —— 舊 cookie 沒有規則認得
+hdr "$URL?track=blue"                        # x-app-track: green —— 沒有退回舊色的入口
+```
+
+仍帶著舊色 session 的少數人（3.4 的殘餘風險）在這一步要重新登入一次。
+
+### 5.6 舊色保留到下一輪
+
+**`blue` 的 Deployment 與 ConfigMap 原封不動留著**，`replicas` 不改（3.7）。它跑著 `1.2.3`，是這一版的回滾目標：
+出問題只要把 VS 改回去（8.1），不用等任何 pod 啟動。下一次發布部署到它身上時，這個回滾目標才消失。
+
+### 5.7 下一輪：角色對調
+
+下一版（例如 `1.4.0`）從「休息、正式色 `green`」開始，部署到上一輪的舊色 `blue`。5.1～5.5 與 3.4 的範本
+**顏色整組互換**：
+
+| 要換的地方 | 本章寫的 | 下一輪 |
+|---|---|---|
+| 部署的檔案 | `11-configmap-green.yaml`、`21-deployment-green.yaml` | `10-configmap-blue.yaml`、`20-deployment-blue.yaml` |
+| 規則名稱 | `to-green`、`pin-green`、`pin-blue` | `to-blue`、`pin-blue`、`pin-green` |
+| 參數與 cookie | `?track=green`、`epmm-track=green` | `?track=blue`、`epmm-track=blue` |
+| `split` | `blue` 90 → 0／`green` 10 → 100 | `green` 90 → 0／`blue` 10 → 100 |
+| 各條規則的 `subset`、`x-app-track`、`Set-Cookie`、cookie regex | 依 3.4 範本 | `blue` ↔ `green` 全部互換 |
+| `default`（階段 1～2.9） | `blue` | `green` |
+
+漏換任何一處，validate.sh 的檢查 [17] 會在 commit 前擋下規則之間對不上的寫法。但它**不知道這一版部署在哪一色**，
+所以進階段 1 前自己確認：`to-<色>` 的顏色就是 5.1 改過 image 的那一色。
 
 ---
 
@@ -1384,11 +1454,11 @@ pod 會用舊 annotation 重啟卻掛到新設定。見第 8.3 節。
 ```bash
 URL="https://myapp.example.com/gui_epmmFormQuery/"
 
-echo "--- 1. 不帶 cookie → 應該是 stable ---"
+echo "--- 1. 不帶 cookie → 休息狀態下是正式色（目前 blue）---"
 curl -sS -o /dev/null -D - "$URL" | grep -i 'x-app-track'
 
-echo "--- 2. 手動帶 cookie → 應該是 canary ---"
-curl -sS -o /dev/null -D - -H "Cookie: canary=always" "$URL" | grep -i 'x-app-track'
+echo "--- 2. 手動帶 cookie → 階段 1～2.9 是那一色；休息狀態下仍是正式色 ---"
+curl -sS -o /dev/null -D - -H "Cookie: epmm-track=green" "$URL" | grep -i 'x-app-track'
 
 echo "--- 3. index.html 必須每次回源 ---"
 curl -sS -o /dev/null -D - "$URL" | grep -iE 'cache-control|etag'
@@ -1401,13 +1471,16 @@ curl -sS -o /dev/null -D - "$URL" | grep -iE 'cache-control|etag'
 AuthorizationPolicy 落地之後，大多數內部呼叫還會被 403（在 `ea-pmc` 用 SA `default` 跑的
 curl pod 跟 gateway 同身分、會被放行，但一樣不套用 VS 路由）。那個測法拿到的結果跟分軌是否正常無關。
 
-上面 1、2 兩次都是 stable、或完全沒有 header，最可能的三個原因：
+各階段完整的預期值在第 5 章。`x-app-track` 是 VS 貼的顏色（app 的 ping／UserInfo 回的 `track` 兩色都是
+`stable`，分不出顏色）。完全沒有 header、或階段 1 之後帶 cookie 仍是正式色，最可能的三個原因：
 
 1. VirtualService 的 `gateways` 沒有列到請求實際進來的那個 gateway，或 `hosts` 沒有對上 `URL` 的 host
 2. Service 的 port 沒有 `name: http` / `appProtocol: http`（Istio 用 L4 處理，L7 的 cookie 比對失效）
-3. cookie 規則沒有排在 `http[]` 的第一條，或它的 `uri.prefix` 跟 `URL` 的路徑對不上
+3. `pin-<色>` 規則不在預期的順序（3.4），或它的 `uri.prefix` 跟 `URL` 的路徑對不上
 
 ### 6.2 第 ② 層：BFF 決策正常嗎
+
+> **⚠ 舊的 pilot 名單流程（3.8 已停用），尚未改寫，不要照著做。**
 
 ```bash
 # 名單讀到了嗎（兩軌都要看：stable 發 cookie、canary 趕人）
@@ -1452,6 +1525,8 @@ kubectl -n ea-pmc get deploy pmc-epmmformquerygui-blue \
 
 ### 6.4 第 ④ 層：靜態檔真的是那一軌的嗎
 
+> **⚠ 舊的 pilot 名單流程（3.8 已停用），尚未改寫，不要照著做。**
+
 ```bash
 URL="https://myapp.example.com/gui_epmmFormQuery/web/"
 
@@ -1465,6 +1540,8 @@ curl -sS -o /dev/null -D - -H "Cookie: canary=always" "$URL" | grep -i etag
 > 測試時請用**前端真的有改動**的 canary 版本。
 
 ### 6.5 端對端驗收（要一個 pilot 帳號）
+
+> **⚠ 舊的 pilot 名單流程（3.8 已停用），尚未改寫，不要照著做。**
 
 | # | 步驟 | 預期 |
 |---|---|---|
@@ -1484,6 +1561,8 @@ curl -sS -o /dev/null -D - -H "Cookie: canary=always" "$URL" | grep -i etag
 ---
 
 ## 7. 例行維運
+
+> **⚠ 舊的 pilot 名單流程（3.8 已停用），尚未改寫，不要照著做。**
 
 ### 7.1 pilot 名單維護（最常做的事）
 
@@ -1522,73 +1601,97 @@ kubectl -n ea-pmc logs deploy/pmc-epmmformquerygui-blue -c app | grep 'roster re
 
 ---
 
-## 8. 關閉與回滾
+## 8. 回滾
 
-### 8.1 三張牌
+### 8.1 任一階段回滾：`git revert` 回到「休息」並指向舊正式色
 
-| # | 手段 | 生效速度 | 對 cookie 持有者 | 什麼時候用 |
-|---|---|---|---|---|
-| 1 | `APP_CANARY_ENABLED=false` + image 改回 stable 版 | 下一次頁面導航 | **乾淨排空，零 503** | **預設做法** |
-| 2 | `release/30-virtualservice.yaml` 規則 1 的 destination 改成 `subset: blue`（`x-app-track` 一起改成 `blue`） | 瞬間 | 立刻全部回 stable | 緊急 |
-| 3 | `replicas → 0` | 瞬間 | **503 UH，卡到 cookie 過期（8h）** | **不要用**：兩色 `replicas` 固定相等且 ≥ 2（3.7） |
+回滾**只改 VS**。兩色的 Deployment 與 ConfigMap 都不動：舊正式色一直在跑，不用等任何 pod 啟動。
+下文沿用第 5 章的假設（舊正式色 `blue`、新色 `green`），指令在 `canary-manual/` 底下執行。
+
+| 現在在哪裡 | 要 revert 的 commit |
+|---|---|
+| 5.1 剛部署完（VS 沒動過） | 不用 —— 流量本來就全在 `blue`。要撤掉新版見 8.4 |
+| 階段 1 | 階段 1 |
+| 階段 2（含多次放量） | 階段 1 與每一個階段 2 commit |
+| 階段 2.9 | 階段 1、2、2.9 |
+| 階段 3（下一輪部署之前） | 階段 1、2、2.9、3 |
+
+**要把這一輪改過 VS 的 commit 全部 revert**，只 revert 最後一個只會退回上一個階段（例如從階段 3 退回 2.9，
+正式流量仍在 `green`）。
+
+```bash
+VS=track-a/release/30-virtualservice.yaml
+git log --oneline -- $VS                        # 找出這一輪的階段 commit
+DEPLOY=<5.1 部署新版那個 commit>
+git revert --no-commit <最新的階段 commit> <...> <階段 1 的 commit>    # 由新到舊
+git diff --cached $DEPLOY -- $VS                # 必須沒有任何輸出：VS 回到部署當下的休息狀態
+git diff --cached --stat                        # 只有 30-virtualservice.yaml
+bash ../scripts/validate.sh
+git commit -m "rollback: 1.3.0 VS 回到休息（blue）"
+git push                                        # 重跑 pipeline 的 apply
+```
+
+驗證（`URL` 與 `hdr` 見第 5 章開頭）：
+
+```bash
+hdr "$URL"                                      # x-app-track: blue，沒有 epmm-track
+hdr -H "Cookie: epmm-track=green" "$URL"        # x-app-track: blue
+hdr "$URL?track=green"                          # x-app-track: blue
+```
+
+- 舊的 `epmm-track` cookie 沒有任何規則比對，自然失效，不用叫使用者清。
+- 原本在 `green` 上的人會重新登入一次（session 在 pod 記憶體）。
+- `green` 上的問題版本留著沒有流量，可以慢慢查。修好之後從 5.1 重新開始。
+- **回滾後 8 小時內重新進階段 1／2 時**，還帶著上一次 `epmm-track=green` 的瀏覽器會直接被 `pin-green`
+  送進新的 `green`。不能接受的話，等 `Max-Age` 過了再開始。
+
+**回滾目標只保留到下一輪發布。** 下一版一部署到 `blue`（5.1），`blue` 上就不再是 `1.2.3`。
 
 ### 8.2 為什麼 `replicas: 0` 是 outage 不是不方便
 
-自動分流之前，cookie 是 pilot 使用者自己種的，只有 2、3 個人，而且他們**知道**自己種了。
-現在 cookie 是系統自動發的，持有者可能是幾十個人，**而且他們不知道自己有**。
-
 ```
-手上還有 cookie 的人
-  → VirtualService 規則 1 仍然把他們送進 subset: green
+帶著 epmm-track=green 的人（或分流中被 split 送到 green 的人）
+  → VS 仍然把請求送進 subset: green
   → 沒有 endpoint
   → 503（access log 的 response_flags = UH）
-  → 他們永遠打不到 stable，app 端「清 cookie」的邏輯根本沒機會執行
-  → 卡死到 cookie 過期為止（8 小時）
+  → cookie 到期前（8 小時）每個請求都一樣
 ```
 
-正確做法是**讓 canary 變成無害**，而不是讓它消失：
-
-```
-改 track-a/release/21-deployment-green.yaml：
-  1. image                 → 改回目前 stable 的版本
-  2. volumes[config]       → 已經是固定名稱，不用動
-  3. 11-configmap-green.yaml 的 data → 複製 stable 那份回來
-  4. APP_CANARY_ENABLED    → "false"
-  5. replicas              → 【維持 2】
-  6. ./scripts/sync-config-hash.sh
-  → 同一個 commit → apply
-```
-
-效果：canary pod 還在跑，但跑的是「好的程式碼」。使用者不會 503，
-`CanaryEvictionFilter` 看到 `enabled=false`，下一次導航就清 cookie + 302 回 stable。
-**一次導航就排空。** 排空確認（第 5 章步驟 4a 的指令）之後也不縮容（3.7）。
+在休息狀態把閒置色縮到 0 不會立刻有症狀，但回滾目標就沒了：8.1 一套用，全部流量打到沒有 pod 的
+subset。兩色的 `replicas` 固定相等且 ≥ 2（3.7），validate.sh 的檢查 [13b] 會擋。
+要讓某一色沒有流量，改 VS，不要動 Deployment。
 
 ### 8.3 【絕對不要做】
 
 | 動作 | 為什麼 |
 |---|---|
-| **`kubectl rollout undo`** | 固定名稱的 ConfigMap 是可變的。undo 還原 pod template（含舊的 `config-hash`），但 ConfigMap 內容已經是新的 → pod 用**舊 annotation** 重啟卻掛到**新設定**。沒有錯誤訊息 |
-| **把新版色的 `replicas` 設成 0** | 見 8.2 |
+| **`kubectl rollout undo`（禁止）** | 固定名稱的 ConfigMap 是可變的（2.2）。undo 還原 pod template（含舊的 `config-hash`），但 ConfigMap 內容已經是新的 → pod 用**舊 annotation** 重啟卻掛到**新設定**。沒有錯誤訊息 |
+| **把任何一色的 `replicas` 設成 0** | 見 8.2 |
 | **把 ConfigMap 與 Deployment 拆成兩個 commit** | `git revert` 只還原一半，另一半留在新版 |
-| **手動 `kubectl edit` ConfigMap** | 下次 apply 會把你的改動蓋掉，而且 `config-hash` 不會變 → 不會重啟 → 你以為改了但沒生效 |
-| **刪掉 `optional: true`（pilot 名單那個 volume）** | ConfigMap 打錯名字會讓 **stable** 卡在 `ContainerCreating` → 從「canary 壞掉」升級成「正式環境掛掉」 |
+| **手動 `kubectl edit` ConfigMap 或 VirtualService** | 下次 apply 會把改動蓋掉。ConfigMap 另外還有 `config-hash` 不變 → 不重啟 → 以為改了但沒生效 |
+| **跳過階段 2.9 或沒等滿就進階段 3** | 還帶著舊色 session 的人下一個請求就換色，等於被登出 |
+| **階段 2／2.9 拿掉任何一條 `pin-*`** | 帶著那顆 cookie 的人回到 `split` 重新分色（3.4） |
+| **要回滾的時候重新部署舊色** | 舊正式色本來就在跑舊版，改 VS 就好；動它的 Deployment 反而滾動重啟了回滾目標 |
 | **拿掉 DR 的 `consistentHash`（或在某個 subset 覆寫 `loadBalancer`）** | 每色 2 個 pod，in-flight OAuth2 `state` 在 pod 記憶體，使用者會拿到 `authorization_request_not_found` |
 
-### 8.4 回滾（promote 之後才發現問題）
+### 8.4 撤掉部署 commit（還原閒置色的 image 與設定）
+
+回滾流量用 8.1 就夠了。只有想讓閒置色也回到舊版時才做這一步，而且**要在 VS 已經是休息狀態、
+指向另一色之後**：
 
 ```bash
 git log --oneline -- track-a/release/
-git revert <promote commit>
-git push          # 重跑 pipeline apply
+git revert <5.1 部署新版的 commit>     # ConfigMap 與 Deployment 一起還原
+git push                               # 重跑 pipeline apply
 
 # 驗證 image 與 ConfigMap 一起回去了
-kubectl -n ea-pmc get deploy pmc-epmmformquerygui-blue \
+kubectl -n ea-pmc get deploy pmc-epmmformquerygui-green \
   -o custom-columns='IMAGE:.spec.template.spec.containers[0].image,HASH:.spec.template.metadata.annotations.config-hash'
-kubectl -n ea-pmc get cm pmc-epmmformquery-config-blue -o jsonpath='{.data.application\.yml}' \
+kubectl -n ea-pmc get cm pmc-epmmformquery-config-green -o jsonpath='{.data.application\.yml}' \
   | sha256sum | cut -c1-8
 ```
 
-**兩個 hash 相同才算回滾成功。** 不同就代表 apply 沒跑完，或有人手動改過 ConfigMap。
+**兩個 hash 相同才算還原成功。** 不同就代表 apply 沒跑完，或有人手動改過 ConfigMap。
 
 ---
 

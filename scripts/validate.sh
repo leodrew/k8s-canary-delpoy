@@ -2445,7 +2445,7 @@ if (aspect === "no-rollout-undo") {
     console.error(file + ": 可執行的內容出現 rollout undo（註解已排除）：");
     for (const b of bad) console.error("  " + b);
     console.error("  8.3 列為絕對不要做：還原 pod template（含舊 config-hash）卻不還原固定名稱的 ConfigMap，沒有錯誤訊息。");
-    console.error("  promote 之後的回滾照 8.4 用 git revert。");
+    console.error("  回滾照 8.1／8.4 用 git revert。");
     process.exit(1);
   }
   process.exit(0);
@@ -2483,7 +2483,7 @@ if (aspect === "disabled-cmds") {
     if (/\bkubectl\b/.test(all)) {
       fail(file + ": " + label + via + " 會執行 kubectl。",
         "  promote／rollback 以 canary replicas=0 收尾 → 503 UH 卡到 cookie 過期（8.2）；undo 是 8.3 禁止的動作。",
-        "  這三個指令只能印原因並 exit 1；正確流程是 CANARY-COMPLETE.md 第 5 章步驟 4a、8.1／8.2、8.4。");
+        "  這三個指令只能印原因並 exit 1；正確流程是 CANARY-COMPLETE.md 第 5 章、8.1、8.4。");
     }
     if (needExit && !/\bexit[ \t]+1\b/.test(all)) {
       fail(file + ": " + label + via + " 沒有 exit 1 —— 停用的指令要以非 0 結束，CI 或包裝腳本才知道它沒做事。");
@@ -3290,6 +3290,58 @@ TRACK_A_DOC="canary-manual/CANARY-COMPLETE.md"
 for aspect in manifest templates; do
   check "virtualservice phase $aspect" \
     node -e "$GUIDE_FENCE_JS$SPRING_DURATION_JS$VS_PHASE_SCRIPT" "$aspect" "$TRACK_A_DR" "$TRACK_A_VS" "$TRACK_A_DOC" "${TRACK_A_CONFIGMAPS[@]}"
+done
+
+# =============================================================================
+# [18] 發布與回滾 SOP（CANARY-COMPLETE.md 第 5、8 章）不得退回舊的 pilot 流程（US-116）
+#
+# 這個檢查在防什麼：manifest 已經是 VS 驅動的分階段 blue/green，SOP 若被從舊版本整段貼回來
+# （canary 權重永遠 0、pilot 名單、APP_CANARY_ENABLED 排空），照著做的人會去改已經不存在的機制，
+# 而 manifest 的檢查全部照樣 PASS。只看讀者看得到的散文：code fence 與 HTML 註解不算。
+# 另要求目標內容在：第 5 章每個階段各有一個小節標題，第 8 章有 git revert 與 rollout undo 的禁令。
+# =============================================================================
+echo "== [18] 發布／回滾 SOP：第 5、8 章沒有舊的 pilot／canary 規則，且涵蓋每個階段 =="
+
+SOP_SCRIPT='
+const fs = require("fs");
+const [file, chapter] = process.argv.slice(1);
+const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+const fenced = fencedLines(fenceBlocks(lines));
+// 先拿掉 fence 的行，再剝 HTML 註解（可跨行），剩下的就是讀者看到的散文。
+const prose = lines.map((l, i) => fenced.has(i) ? "" : l).join("\n")
+  .replace(/<!--[\s\S]*?(-->|$)/g, m => m.replace(/[^\n]/g, "")).split("\n");
+const start = prose.findIndex(l => l.startsWith("## " + chapter + ". "));
+if (start < 0) { console.error(file + ": 找不到第 " + chapter + " 章的 ## 標題，SOP 無從檢查。"); process.exit(1); }
+let end = start + 1;
+while (end < prose.length && !/^#{1,2} /.test(prose[end])) end++;
+const body = prose.slice(start, end);
+let failed = false;
+const fail = m => { console.error(file + ": " + m); failed = true; };
+const banned = [
+  [/\bcanary\b(?!\.sh|-manual|-complete)/i, "用 canary 稱呼某一色（角色由 VS 決定，只寫 blue／green）"],
+  [/\bstable\b/i, "用 stable 稱呼某一色"],
+  [/APP_CANARY_ENABLED/, "app 層 pilot 開關（已停用，3.8）"],
+  [/pilot[ -]?(run|名單)/i, "pilot 名單流程（已停用，3.8）"],
+  [/(永遠|一直|固定|維持)[^。|\n]{0,12}權重[^。|\n]{0,6}0(?![\d.%])/, "新版那一色權重固定 0 的舊規則"],
+  [/權重[^。|\n]{0,12}(永遠|一直|固定|維持)[^。|\n]{0,6}0(?![\d.%])/, "新版那一色權重固定 0 的舊規則"],
+];
+body.forEach((l, i) => {
+  for (const [re, why] of banned) if (re.test(l)) fail("第 " + (start + i + 1) + " 行：" + why + " —— " + l.trim());
+});
+const heads = body.filter(l => /^### /.test(l));
+const text = body.join("\n");
+if (chapter === "5") {
+  for (const [name, re] of [["休息", /休息/], ["階段 1", /階段 1(?![\d.])/], ["階段 2", /階段 2(?![\d.])/], ["階段 2.9", /階段 2\.9/], ["階段 3", /階段 3/]])
+    if (!heads.some(h => re.test(h))) fail("第 5 章沒有「" + name + "」的 ### 小節 —— 發布人員走到這個階段時沒有步驟可照。");
+} else {
+  if (!/git revert/.test(text)) fail("第 8 章的散文沒有 git revert —— 回滾的唯一做法不見了。");
+  if (!body.some(l => /kubectl rollout undo/.test(l) && /禁止/.test(l))) fail("第 8 章沒有一行同時寫出 kubectl rollout undo 與「禁止」（理由見 2.2）。");
+}
+process.exit(failed ? 1 : 0);
+'
+
+for chapter in 5 8; do
+  check "release-sop chapter $chapter" node -e "$GUIDE_FENCE_JS$SOP_SCRIPT" "$TRACK_A_DOC" "$chapter"
 done
 
 # --- 總結 --------------------------------------------------------------------
