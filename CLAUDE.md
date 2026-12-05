@@ -78,7 +78,7 @@ bash scripts/validate.sh      # 或 npm run validate
     `/gui_epmmFormQueryX`）。這是 3.4 的值，要改得先改 CANARY-COMPLETE.md 3.4。
   - CANARY-COMPLETE.md 第 1 章分層表、6.2、6.4、6.5（6.3 只剩「pilot 帳號」那行註解）、第 7、9、10 章、
     附錄 A、`k8s-ecosystem-guide.md` 與 track-b 註解仍有舊的 pilot／stable／canary 內容或舊檔名、舊章節號。
-    track-a 註解與 `SOP-apply-only.md` 橫幅的章節號也有過期的（例：兩份 Deployment 說回滾見「8.4」，
+    track-a 註解與 `SOP-apply-only.md` 橫幅的章節號也有過期的（例：`20-deployment-blue.yaml` 說回滾見「8.4」，
     現在是 8.1；橫幅的「步驟 4a」已不存在）。
   - `canary-manual/scripts/canary.sh` 掛「已被取代」橫幅：`promote`／`rollback`／`undo`
     已停用（印原因 ＋ exit 1、不跑 kubectl；檢查 [15] 擋復活，含「搬進 helper 再呼叫」）。
