@@ -27,12 +27,12 @@ skill 這個環境沒有安裝，格式沿用前一份 retro。
   - US-110：[12] 放過不存在的 subset；另一條擋掉手冊裡的緊急回滾（committee 否決）。
   - US-112：`app.canary.track` 寫死就繞過 [12b]。US-113：第二份 VS。US-114：cookie regex 只靠樣本比對。
   - US-117：`track=` 被 cookie 名 `epmm-track=` 滿足，那一項**永遠不會 FAIL**。反向測改了 param，
-    但別的比對項跟著 FAIL，看起來像有防護。
+    閘門照樣 FAIL，直到 review 才發現這一項本身沒有作用。
   - US-116：文件宣稱 [17] 擋得住「權重忘了互換」，實際照樣 PASS（committee 否決）。
   - **已做**（`patterns.md`）：反向測要確認是**目標那一條**訊息 FAIL；「必須包含某字串」的項目彼此
     不得是子字串；文件寫「檢查 [n] 擋得住 X」之前先實際做出 X 跑一次。
-- **章節號引用會無聲過期。** 改寫第 5、8 章之後，`base/04`～`06` 的註解、`20-deployment-blue.yaml`
-  的「第 8.4 節」、validate.sh [9] 的「8.4」、`SOP-apply-only.md` 橫幅的「步驟 4a」、guide 都指向舊小節。
+- **章節號引用會無聲過期。** 改寫第 5、8 章之後，`base/04`～`06` 的註解、`SOP-apply-only.md` 橫幅的
+  「步驟 4a」、guide 都指向舊小節。
   建議加一項檢查：manifest／腳本裡寫的 `CANARY-COMPLETE.md N.M` 必須對得到標題（只抓得到消失的
   編號，抓不到「編號還在、內容換了」）。**未做**，要另開故事。
 - **仍然沒有任何自動觸發 validate.sh 的機制**（沒有 pre-commit hook、沒有 CI）。上一份 retro 就列了。
@@ -43,9 +43,9 @@ skill 這個環境沒有安裝，格式沿用前一份 retro。
 
 ## 3. Navigation／文件
 
-- **改名＋停用機制的故事，文件波及面遠大於 AC。** US-112 的第一輪 review 就是「手冊其他章仍寫名單」，
-  只能掛「不要照著做」警告。仍是舊內容：CANARY-COMPLETE.md 6.2／6.4／6.5、第 7、9、10 章、附錄 A、
-  `pilot-run-guide.md`、`k8s-ecosystem-guide.md`、track-b 註解裡的舊檔名。**未做**，建議下一個 run。
+- **改名＋停用機制的故事，文件波及面遠大於 AC。** US-112 第一輪 review 的發現之一是「手冊其他章仍寫名單」，
+  只能掛「不要照著做」警告。仍是舊內容：CANARY-COMPLETE.md 第 1 章分層表、6.2～6.5、第 7、9、10 章、附錄 A、
+  `pilot-run-guide.md`（手冊第 0 章說它已失效，但手冊開頭的表與它自己的橫幅仍寫「保留」）、`k8s-ecosystem-guide.md`、track-b 註解裡的舊檔名。**未做**，建議下一個 run。
 - **根目錄 `CLAUDE.md` 從 US-110 到本故事之間有多處是錯的**（`runtime/`、`canary=always`、canary.sh
   `status`、「目前的 run」停在上一個 run）。**已做**：本故事改寫。
 - 上層 `dev/CLAUDE.md` 的舊說法超出本 repo 範圍，沒有動。
@@ -64,7 +64,7 @@ skill 這個環境沒有安裝，格式沿用前一份 retro。
 - **本輪（US-118）收到的 prompt 裡非 ASCII 字元變成 `?`**（例：「?2/3 APPROVE」、章節名
   「## ??????????」）；磁碟上的 `ralph/CLAUDE.md` 是正常的 UTF-8。`ralph.ps1` 開頭的
   `$OutputEncoding` 設定本來就是為了防這個。原因**未查證**（也可能這輪不是經 `ralph.ps1` 啟動）。
-  建議跑一次 `.\ralph\ralph.ps1 --dry-run` 之外，再看實際 iteration 的 log 確認。
+  建議下次經 `ralph.ps1` 跑時，看該 iteration 的 log 裡中文是否完整。
 - US-115 開工時有一個 `ralph/.interrupted`，寫於 US-114 完成後 1 秒，`base=` 指向已完成故事的起點。
   `ralph/CLAUDE.md` 第 5 步只描述「同一個故事續跑」；代理自行判斷改用 HEAD。**未做**：步驟裡可補一句
   「marker 對應的故事已 `passes: true` 時，BASE 取 HEAD」。
@@ -74,4 +74,5 @@ skill 這個環境沒有安裝，格式沿用前一份 retro。
 
 - PRD 第 1 節「討論中確認、不要推翻的結論」：8 個故事沒有一個重新爭論設計。
 - 檢查同時跑 manifest 與 3.4 的範本（[17]）：範本不會跟 manifest 漂移。
-- 顏色、正式色都從 manifest 推：把正式色改成 `green` 跑完整閘門直接 PASS，下一輪不用改腳本。
+- 顏色、正式色都從 manifest 推：把 VS 改成「休息、正式色 `green`」跑完整閘門直接 PASS
+  （US-116；只試過休息狀態）。

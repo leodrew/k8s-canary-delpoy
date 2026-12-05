@@ -74,7 +74,7 @@ bash scripts/validate.sh      # 或 npm run validate
     `ea-pmc`（2026-11-29 確認）。改不改、改成哪個名字還沒決定 —— 先問，不要自己猜。
   - VS 的 `uri.prefix` 是 `/gui_epmmFormQuery`（沒有結尾斜線，也會比對到
     `/gui_epmmFormQueryX`）。這是 3.4 的值，要改得先改 CANARY-COMPLETE.md 3.4。
-  - CANARY-COMPLETE.md 6.2／6.4／6.5、第 7、9、10 章、附錄 A、`k8s-ecosystem-guide.md` 與 track-b
+  - CANARY-COMPLETE.md 第 1 章分層表、6.2～6.5、第 7、9、10 章、附錄 A、`k8s-ecosystem-guide.md` 與 track-b
     註解仍有舊的 pilot／stable／canary 內容或舊檔名、舊章節號。
   - 兩色的 `APP_TRACK` 都是 `"stable"`（app 角色名，不是顏色；不可改成 `canary`，理由見 3.8）。
     後端 `canary` 套件清掉之前，`app.canary.*` 這些 key 不能刪。
