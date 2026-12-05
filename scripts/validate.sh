@@ -1686,7 +1686,9 @@ done
 #        沒有 x-app-track）。
 #     6. 位置與份數（virtualservice layer，US-113）：見下方 VS_LAYER_SCRIPT 的說明。
 #
-# 規則用 name 找（primary / default），找不到就 FAIL：
+# 階段 2／2.9 沒有 primary（US-115）：它的位置由 split 取代，上面講 primary 的斷言改看 split
+#   （split 兩個 destination 各自的 x-app-track 要等於自己的 subset）。
+# 規則用 name 找（primary 或 split ／ default），找不到就 FAIL：
 #   改名也是一種讓檢查靜靜消失的方式。
 echo "== [12] VirtualService：在 release/、uri.prefix 對上 ConfigMap、retry 不含 5xx、不比對 canary=always、primary 只有正式色、不綁 mesh =="
 
@@ -1712,6 +1714,10 @@ function rule(name) {
   }
   return r;
 }
+// 接「其餘所有人」的那條規則：休息與階段 1 是 primary，階段 2／2.9 是 split（3.4）
+function mainRule() {
+  return rule(!http.some(h => h && h.name === "primary") && http.some(h => h && h.name === "split") ? "split" : "primary");
+}
 
 if (aspect === "uri-prefix") {
   // 期望值推自 ConfigMap 的 app.context-prefix（這個 aspect 的其餘參數是 ConfigMap 檔）。
@@ -1731,7 +1737,7 @@ if (aspect === "uri-prefix") {
     }
     wants.push([f, p]);
   }
-  rule("primary");
+  mainRule();
   let failed = false;
   http.forEach((h, i) => {
     if (h && h.name === "default") return;   // catch-all，沒有 match（default-timeout 檢查）
@@ -1761,8 +1767,8 @@ if (aspect === "retry") {
   const FORBIDDEN = ["5xx", "gateway-error", "retriable-4xx"];
   const WANT = ["reset", "connect-failure", "refused-stream"];
   let failed = false;
-  if (!rule("primary").retries) {
-    console.error(vsFile + ": primary 規則沒有 retries —— 會退回 Istio 的預設重試設定，不是 3.4 的目標。");
+  if (!mainRule().retries) {
+    console.error(vsFile + ": " + mainRule().name + " 規則沒有 retries —— 會退回 Istio 的預設重試設定，不是 3.4 的目標。");
     failed = true;
   }
   http.forEach((h, i) => {
@@ -1840,12 +1846,17 @@ if (aspect === "colors") {
   }
   const official = def[0];
   let failed = false;
-  const primary = subsetsOf("primary");
-  if (primary.length !== 1 || primary[0] !== official) {
+  const main = mainRule();
+  const got = subsetsOf(main.name);
+  if (main.name === "primary" && (got.length !== 1 || got[0] !== official)) {
     console.error(vsFile + ": primary 規則的 destination subset 應該只有正式色 " + official + "（推自 default 規則）");
-    console.error("  實際: " + JSON.stringify(primary));
+    console.error("  實際: " + JSON.stringify(got));
     console.error("  規則層級的 headers.response.set 套用到整條 route：多放一個 destination，它回來的東西");
     console.error("  也會被貼上同一個 x-app-track，驗證訊號就開始說謊。見 3.4。");
+    failed = true;
+  }
+  if (main.name === "split" && (got.length !== 2 || got[0] === got[1] || !got.includes(official))) {
+    console.error(vsFile + ": split 規則要剛好兩個不同顏色的 destination、其中一個是正式色 " + official + "，實際: " + JSON.stringify(got));
     failed = true;
   }
   // 合法的顏色＝Deployment 的 pod template version label（這個 aspect 的其餘參數是 Deployment 檔）。
@@ -1872,19 +1883,27 @@ if (aspect === "colors") {
       }
     }
   }
-  // x-app-track 是驗收唯一看得到的證據，值要等於那條規則真正送去的 subset
+  // x-app-track 是驗收唯一看得到的證據，值要等於那條規則（或那個 destination）真正送去的 subset
+  const track = o => o && o.headers && o.headers.response && o.headers.response.set && o.headers.response.set["x-app-track"];
+  const subsetOf = r => r && r.destination && r.destination.subset;
   for (const h of http) {
-    const v = h.headers && h.headers.response && h.headers.response.set && h.headers.response.set["x-app-track"];
-    if (v === undefined) continue;
-    const to = (h.route || []).map(r => r && r.destination && r.destination.subset);
-    if (to.length !== 1 || to[0] !== v) {
+    const v = track(h);
+    const to = (h.route || []).map(subsetOf);
+    if (v !== undefined && (to.length !== 1 || to[0] !== v)) {
       console.error(vsFile + ": 規則 " + h.name + " 的 x-app-track = " + JSON.stringify(v) + "，但它送去的是 " + JSON.stringify(to));
       failed = true;
     }
+    for (const r of h.route || []) {
+      const rv = track(r);
+      if (rv !== undefined && rv !== subsetOf(r)) {
+        console.error(vsFile + ": 規則 " + h.name + " 的 destination " + subsetOf(r) + " 的 x-app-track = " + JSON.stringify(rv) + "，跟它的 subset 對不上");
+        failed = true;
+      }
+    }
   }
-  const p = rule("primary");
-  if (!(p.headers && p.headers.response && p.headers.response.set && p.headers.response.set["x-app-track"])) {
-    console.error(vsFile + ": 規則 primary 沒有 response header x-app-track —— 看不出請求落在哪一色。");
+  const carriers = main.name === "split" ? main.route || [] : [main];
+  if (!carriers.every(track)) {
+    console.error(vsFile + ": 規則 " + main.name + " 沒有 response header x-app-track（split 要每個 destination 各一個）—— 看不出請求落在哪一色。");
     failed = true;
   }
   process.exit(failed ? 1 : 0);
@@ -1892,7 +1911,7 @@ if (aspect === "colors") {
 
 if (aspect === "default-timeout") {
   const def = rule("default");
-  const primary = rule("primary");
+  const main = mainRule();
   if (def.match !== undefined) {
     console.error(vsFile + ": default 規則有 match —— 它應該是沒有 match 的 catch-all。");
     process.exit(1);
@@ -1901,12 +1920,12 @@ if (aspect === "default-timeout") {
     console.error(vsFile + ": default（catch-all）不是最後一條規則；它後面的規則永遠不會被執行。");
     process.exit(1);
   }
-  if (typeof primary.timeout !== "string") {
-    console.error(vsFile + ": primary 規則沒有 timeout，default 的 timeout 無從對照。");
+  if (typeof main.timeout !== "string") {
+    console.error(vsFile + ": " + main.name + " 規則沒有 timeout，default 的 timeout 無從對照。");
     process.exit(1);
   }
-  if (def.timeout !== primary.timeout) {
-    console.error(vsFile + ": default 規則的 timeout 應該等於 primary 的 (" + primary.timeout + ")");
+  if (def.timeout !== main.timeout) {
+    console.error(vsFile + ": default 規則的 timeout 應該等於 " + main.name + " 的 (" + main.timeout + ")");
     console.error("  實際: " + def.timeout);
     console.error("  Istio 的 HTTP 請求 timeout 預設關閉：漏掉就是 catch-all 永不逾時。");
     process.exit(1);
@@ -2975,12 +2994,17 @@ assert_cm_key "app.canary.track" '${APP_TRACK:stable}'
 #      或用 headers.request 改寫請求。
 #   5. 3.4 的 YAML 範本跟閘門脫鉤：範本是拿來整段複製的，壞掉要在 commit 前就知道。
 #
+#   6. 階段 2／2.9（US-115）：少了 pin-<正式色> 或排在 split 之後 → 已分到正式色的人每個請求
+#      重抽一次顏色（DR 的 consistentHash 只在選定的 subset 內選 pod，補不了）；split 的
+#      Set-Cookie 顏色跟自己的 destination 對不上、或寫在規則層級（兩色貼同一個值）→ 下一個
+#      請求換色、被登出；weight 沒寫或加起來不是 100 → 比例跟讀到的數字不一樣。
+#
 # 階段靠規則的 name 序列判斷（命名規則在 3.4）；歸不到任何一階段 → FAIL。
-# 階段 2／2.9 認得出來，但不變式還沒實作（US-115）：一律 FAIL，不可以只認得就放行。
 # 期望值全部用推的：正式色＝default 的 subset、新色＝to-<色>；subset／host 推自 DR；
 # context prefix 與 session timeout 推自每一份 track-a ConfigMap；範本的
-# apiVersion／name／namespace／hosts／gateways、各規則的 timeout／retries／port 要等於實際的 VS manifest。
-echo "== [17] VS 發布階段辨識：休息／階段 1 的規則、pin 與 Set-Cookie（manifest ＋ 3.4 範本）=="
+# apiVersion／name／namespace／hosts／gateways、各規則的 timeout／retries／port 要等於實際的 VS manifest
+# （timeout／retries 的對照基準是 manifest 的 primary，階段 2／2.9 沒有 primary 就用 split）。
+echo "== [17] VS 發布階段辨識：休息／1／2／2.9 的規則、pin 與 Set-Cookie（manifest ＋ 3.4 範本）=="
 
 VS_PHASE_SCRIPT='
 const fs = require("fs"), y = require("js-yaml");
@@ -3031,7 +3055,8 @@ function classify(http) {
     const w = c => (http[3].route || []).filter(r => r && r.destination && r.destination.subset === c).map(r => r.weight);
     return { phase: same(w(fresh), [100]) && same(w(official), [0]) ? "2.9" : "2", fresh, official };
   }
-  return "規則序列 " + names.join("、") + " 不是任何一個階段（階段 1 要剛好是 to-" + fresh + "、pin-" + fresh + "、primary、default）";
+  return "規則序列 " + names.join("、") + " 不是任何一個階段（階段 1 要剛好是 to-" + fresh + "、pin-" + fresh + "、primary、default；"
+    + "階段 2／2.9 要剛好是 to-" + fresh + "、pin-" + fresh + "、pin-" + official + "、split、default —— 兩個 pin 都要排在 split 之前）";
 }
 
 function checkSetCookie(where, value, color) {
@@ -3080,19 +3105,74 @@ function checkPinRegex(where, re, color) {
   if (re !== want) fail(where + ": regex 要剛好是 " + want + "，實際: " + re);
 }
 
+// destination 本身：subset 在 DR 裡、host／port 對得上；顏色對不對由呼叫端判斷
+function checkDestination(at, d) {
+  if (!subsets.includes(d.subset)) fail(at + ": subset " + JSON.stringify(d.subset) + " 不在 DR subsets 裡。");
+  if (d.host !== drHost) fail(at + ": destination.host 要等於 DR 的 host " + drHost + "，實際: " + JSON.stringify(d.host));
+  if (!same(d.port, ref.port)) fail(at + ": destination.port 要等於 " + vsFile + " 的 default（" + JSON.stringify(ref.port) + "），實際: " + JSON.stringify(d.port));
+}
+
+// headers（規則層級或 destination 層級）：x-app-track 要等於 track；cookie 給定時 add 剛好一個該色的 Set-Cookie，否則不得有 add。
+// 回傳放行的 add 物件（給下面走遍整份 http 的 Set-Cookie 掃描用）。
+function checkHeaders(at, headers, track, cookie) {
+  const res = headers && headers.response;
+  const set = res && res.set;
+  const wantSet = track === undefined ? undefined : { "x-app-track": track };
+  if (!same(set, wantSet)) fail(at + ": headers.response.set 要是 " + JSON.stringify(wantSet) + "，實際: " + JSON.stringify(set));
+  const add = res && res.add;
+  // 不認 headers.request：request.set 的 cookie 會蓋掉使用者送來的 session cookie
+  const extra = onlyKeys(headers, ["response"]).concat(onlyKeys(res, ["set", "add"]));
+  if (extra.length) fail(at + ": headers 底下只認 response 的 set／add，實際多了 " + extra.join("、"));
+  if (cookie === undefined) {
+    if (add !== undefined) fail(at + ": 不該有 headers.response.add。");
+    return undefined;
+  }
+  const ks = cookieHeaders(add);
+  if (ks.length !== 1 || keysOf(add).length !== 1) {
+    fail(at + ": headers.response.add 要剛好是一個 Set-Cookie（讓後續請求被 pin 認得），實際: " + JSON.stringify(add));
+    return undefined;
+  }
+  checkSetCookie(at, add[ks[0]], cookie);
+  return add;
+}
+
+// split：兩色各一個 destination，weight 總和 100，header 全部寫在 destination 自己身上
+function checkSplit(at, h, c, allowed) {
+  if (h.headers !== undefined) {
+    fail(at + ": split 不可以有規則層級的 headers —— 它套用到整條 route，兩色回來的回應會拿到同一個值。",
+      "  x-app-track 與 Set-Cookie 寫在各個 destination 的 headers.response。");
+  }
+  const route = h.route || [];
+  const got = route.map(r => r && r.destination && r.destination.subset);
+  if (route.length !== 2 || !same([...got].sort(), [c.fresh, c.official].sort())) {
+    return fail(at + ": 要剛好兩個 destination（" + c.official + "、" + c.fresh + " 各一），實際: " + JSON.stringify(got));
+  }
+  let sum = 0;
+  route.forEach((r, i) => {
+    const color = got[i];
+    const where = at + " 的 destination " + color;
+    checkDestination(where, r.destination);
+    const rx = onlyKeys(r, ["destination", "weight", "headers"]);
+    if (rx.length) fail(where + ": 不認得的欄位 " + rx.join("、") + "。");
+    if (!Number.isInteger(r.weight) || r.weight < 0 || r.weight > 100) fail(where + ": weight 要寫成 0～100 的整數，實際: " + JSON.stringify(r.weight));
+    else sum += r.weight;
+    const add = checkHeaders(where, r.headers, color, color);
+    if (add) allowed.add(add);
+  });
+  if (sum !== 100) fail(at + ": 兩個 weight 加起來要是 100，實際: " + sum);
+}
+
 function checkVs(where, vs) {
   const http = vs && vs.spec && vs.spec.http;
   if (!Array.isArray(http) || http.length === 0) { fail(where + ": 沒有 spec.http。"); return null; }
   const c = classify(http);
   if (typeof c === "string") { fail(where + ": 無法歸類發布階段 —— " + c, "  命名與各階段的規則序列見 CANARY-COMPLETE.md 3.4。"); return null; }
-  if (c.phase !== "休息" && c.phase !== "1") {
-    fail(where + ": 這是階段 " + c.phase + "，它的不變式還沒實作（US-115），不能放行。");
-    return c;
-  }
+  const allowed = new Set();   // 允許出現 Set-Cookie 的 add 物件
   for (const h of http) {
     const at = where + "（階段 " + c.phase + "）規則 " + h.name;
     const kind = h.name.startsWith("to-") ? "to" : h.name.startsWith("pin-") ? "pin" : h.name;
-    const target = kind === "to" || kind === "pin" ? c.fresh : c.official;
+    // 這條規則的顏色：to-／pin- 看名字（classify 已保證是新色或正式色），primary／default 是正式色
+    const target = kind === "to" || kind === "pin" ? h.name.slice(h.name.indexOf("-") + 1) : c.official;
     const extra = onlyKeys(h, ["name", "match", "route", "headers", "timeout", "retries"]);
     if (extra.length) fail(at + ": 不認得的欄位 " + extra.join("、") + " —— 它會改變這條規則的行為。");
 
@@ -3114,66 +3194,52 @@ function checkVs(where, vs) {
       if (kind === "pin") {
         if (!same(keysOf(m.headers), ["cookie"]) || !same(keysOf(m.headers.cookie), ["regex"])) {
           fail(at + ": match.headers 要剛好是 cookie.regex，實際: " + JSON.stringify(m.headers));
-        } else checkPinRegex(at, m.headers.cookie.regex, c.fresh);
+        } else checkPinRegex(at, m.headers.cookie.regex, target);
       }
     }
 
-    // 逾時／重試跟著實際 manifest 走（retryOn 的值由 [12] 把關）：範本與 to-／pin- 規則不能各寫各的
-    if (h.timeout !== ref.primary.timeout) fail(at + ": timeout 要等於 " + vsFile + " 的 primary（" + ref.primary.timeout + "），實際: " + h.timeout);
-    const wantRetries = kind === "default" ? undefined : ref.primary.retries;
+    // 逾時／重試跟著實際 manifest 走（retryOn 的值由 [12] 把關）：範本與各規則不能各寫各的
+    if (h.timeout !== ref.main.timeout) fail(at + ": timeout 要等於 " + vsFile + " 的 " + ref.main.name + "（" + ref.main.timeout + "），實際: " + h.timeout);
+    const wantRetries = kind === "default" ? undefined : ref.main.retries;
     if (!same(h.retries, wantRetries)) fail(at + ": retries 要是 " + JSON.stringify(wantRetries) + "，實際: " + JSON.stringify(h.retries));
-    const set = h.headers && h.headers.response && h.headers.response.set;
-    const wantSet = kind === "default" ? undefined : { "x-app-track": target };
-    if (!same(set, wantSet)) fail(at + ": headers.response.set 要是 " + JSON.stringify(wantSet) + "，實際: " + JSON.stringify(set));
-    const add = h.headers && h.headers.response && h.headers.response.add;
-    if (kind !== "to" && add !== undefined) fail(at + ": 不該有 headers.response.add。");
-    if (kind === "to" && !same(keysOf(add).map(k => k.toLowerCase()), ["set-cookie"])) fail(at + ": headers.response.add 要剛好是 Set-Cookie，實際: " + JSON.stringify(add));
 
+    if (kind === "split") { checkSplit(at, h, c, allowed); continue; }
+
+    const add = checkHeaders(at, h.headers, kind === "default" ? undefined : target, kind === "to" ? target : undefined);
+    if (add) allowed.add(add);
     const route = h.route || [];
     const d = route[0] && route[0].destination;
     if (route.length !== 1 || !d) fail(at + ": 要剛好一個 destination。");
     else {
-      if (!subsets.includes(d.subset)) fail(at + ": subset " + JSON.stringify(d.subset) + " 不在 DR subsets 裡。");
+      checkDestination(at, d);
       if (d.subset !== target) fail(at + ": 要送去 " + target + "（" + (target === c.fresh ? "新色" : "正式色") + "），實際: " + JSON.stringify(d.subset));
-      if (d.host !== drHost) fail(at + ": destination.host 要等於 DR 的 host " + drHost + "，實際: " + JSON.stringify(d.host));
-      if (!same(d.port, ref.port)) fail(at + ": destination.port 要等於 " + vsFile + " 的 default（" + JSON.stringify(ref.port) + "），實際: " + JSON.stringify(d.port));
       const rx = onlyKeys(route[0], ["destination", "weight"]);
       if (rx.length) fail(at + ": route[0] 不認得的欄位 " + rx.join("、") + "。");
     }
-
-    // 不認 headers.request：request.set 的 cookie 會蓋掉使用者送來的 session cookie
-    const extraHeaders = onlyKeys(h.headers, ["response"]).concat(onlyKeys(h.headers && h.headers.response, ["set", "add"]));
-    if (extraHeaders.length) fail(at + ": headers 底下只認 response 的 set／add，實際多了 " + extraHeaders.join("、"));
   }
-  // Set-Cookie 走遍整份 http：任何 set 裡都不行；add 只允許在 to-<新色> 的 headers.response.add。
-  const to = http[0];
-  const allowed = c.phase === "1" && to.headers && to.headers.response && to.headers.response.add;
+  // Set-Cookie 走遍整份 http：任何 set 裡都不行；add 只允許上面放行的那幾個
+  // （to-<新色> 規則層級、split 的各個 destination）。
   (function walk(o, path) {
     if (!o || typeof o !== "object") return;
     for (const [k, v] of Object.entries(o)) {
       if (k === "set" && cookieHeaders(v).length) {
         fail(where + ": " + path + ".set 含 Set-Cookie —— set 會覆寫掉 app 的 session cookie，登入壞掉；只能用 add。");
       }
-      if (k === "add" && v !== allowed && cookieHeaders(v).length) {
-        fail(where + ": " + path + ".add 不該有 Set-Cookie（這個階段只有 to-<新色> 的 headers.response.add 可以發）。");
+      if (k === "add" && !allowed.has(v) && cookieHeaders(v).length) {
+        fail(where + ": " + path + ".add 的 Set-Cookie 沒有通過上面的檢查或放錯位置（只有 to-<新色> 的規則層級與 split 的各個 destination 可以發）。");
       }
       walk(v, path + "." + k);
     }
   })(http, "spec.http");
-  if (c.phase === "1") {
-    const ks = cookieHeaders(allowed || {});
-    if (ks.length !== 1) fail(where + ": 規則 " + to.name + " 的 headers.response.add 要剛好一個 Set-Cookie（讓後續請求被 pin 認得）。");
-    else checkSetCookie(where + " 規則 " + to.name, allowed[ks[0]], c.fresh);
-  }
   return c;
 }
 
 const manifest = loadVs(vsFile);
 if (!manifest) die(vsFile + ": 找不到 kind: VirtualService。");
 const manifestRule = n => ((manifest.spec && manifest.spec.http) || []).find(h => h && h.name === n);
-const mp = manifestRule("primary"), md = manifestRule("default");
-const ref = { primary: mp, port: md && md.route && md.route[0] && md.route[0].destination && md.route[0].destination.port };
-if (!mp || !mp.timeout || !mp.retries || !ref.port) die(vsFile + ": 讀不到 primary 的 timeout／retries 或 default 的 destination.port，無從對照。");
+const mm = manifestRule("primary") || manifestRule("split"), md = manifestRule("default");
+const ref = { main: mm, port: md && md.route && md.route[0] && md.route[0].destination && md.route[0].destination.port };
+if (!mm || !mm.timeout || !mm.retries || !ref.port) die(vsFile + ": 讀不到 primary（階段 2／2.9 是 split）的 timeout／retries 或 default 的 destination.port，無從對照。");
 
 if (aspect === "manifest") {
   const c = checkVs(vsFile, manifest);
@@ -3211,7 +3277,7 @@ if (aspect === "manifest") {
     const c = checkVs(where, t);
     if (c) seen.push(c.phase);
   }
-  for (const p of ["休息", "1"]) {
+  for (const p of ["休息", "1", "2", "2.9"]) {
     if (!seen.includes(p)) fail(docFile + ": 3.4 缺少階段「" + p + "」的 VS 範本（找到: " + (seen.join("、") || "沒有") + "）。");
   }
 } else {

@@ -274,10 +274,8 @@ a cookie with the TTL will be generated if the cookie is not present."*
 | 休息 | `primary`、`default` | 沒有人。平常狀態，也是回滾的目標 |
 | 1 人工驗證 | `to-green`、`pin-green`、`primary`、`default` | 開過 `?track=green` 的瀏覽器 |
 | 2 權重放量 | `to-green`、`pin-green`、`pin-blue`、`split`、`default` | 另加依權重分到新色的使用者 |
-| 2.9 排空 | 同階段 2，`split` 是新色 100／正式色 0 | 所有新使用者；舊色上的人靠 `pin-blue` 留到 session 到期 |
+| 2.9 排空 | 同階段 2，`split` 是新色 100／正式色 0 | 所有新使用者；帶著 `pin-blue` cookie 的人留在舊色到 cookie 到期 |
 | 3 完成 | `primary`、`default` 都指向 `green` | 所有人（＝新的休息狀態，`green` 成為正式色） |
-
-> 階段 2／2.9 的範本與不變式**還沒寫**。validate.sh 認得它們的規則名稱，但目前套上去一律 FAIL。
 
 #### 規則命名規則
 
@@ -287,8 +285,8 @@ validate.sh 的檢查 [12]、[17] 靠 `name` 判斷 VS 處於哪個階段，歸�
 |---|---|---|
 | `to-<色>` | `uri.prefix` ＋ `queryParams.track.exact: <色>` | 該色（一定是新色） |
 | `pin-<色>` | `uri.prefix` ＋ cookie `epmm-track=<色>` | 該色 |
-| `split` | `uri.prefix` | 依權重分到兩色（只在階段 2／2.9） |
-| `primary` | `uri.prefix` | 正式色 |
+| `split` | `uri.prefix` | 依權重分到兩色，各自發自己那色的 cookie（只在階段 2／2.9） |
+| `primary` | `uri.prefix` | 正式色（休息與階段 1；階段 2／2.9 由 `split` 取代） |
 | `default` | 無（catch-all，一定放最後） | 正式色。**正式色是哪一色就看這條** |
 
 除了 `default`，每條規則的 match 都要帶 `uri.prefix`，值等於 ConfigMap 的 `app.context-prefix`。
@@ -443,6 +441,276 @@ callback 卻落到正式色，`state` 對不上 → **登入必定失敗**。`pi
 | `HttpOnly` | 前端程式不需要讀它 |
 | `Secure` | 只經 HTTPS 送出 |
 | `SameSite=Lax` | **必須是 Lax。** Keycloak 導回是跨站的 top-level GET，`Strict` 不帶 cookie → callback 換邊 → 登入失敗 |
+
+#### 階段 2：權重放量
+
+```yaml
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app-routing
+  namespace: ea-pmc
+spec:
+  hosts:
+    - myapp.example.com           # 【修正】不再列內部 FQDN，理由見下方
+  gateways:
+    - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
+  http:
+    # ===== 人工入口：?track=green → 新色，同時種下黏著 cookie =====
+    - name: to-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          queryParams:
+            track: { exact: green }
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green                       # 新色
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+          add:                                  # 一定是 add，不可寫在 set
+            Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== pin：帶著 cookie 的後續請求（JS、XHR、OIDC callback）留在新色 =====
+    - name: pin-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          headers:
+            cookie:
+              regex: "^(.*;\\s*)?epmm-track=green(\\s*;.*)?$"
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== pin：已經分到正式色的人留在正式色 =====
+    - name: pin-blue
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          headers:
+            cookie:
+              regex: "^(.*;\\s*)?epmm-track=blue(\\s*;.*)?$"
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "blue" }
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== 沒有 cookie 的請求依權重分色，並種下所分到那一色的 cookie =====
+    - name: split
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+          weight: 90
+          headers:                                  # 寫在這個 destination 上，不是規則上
+            response:
+              set: { x-app-track: "blue" }
+              add:
+                Set-Cookie: "epmm-track=blue; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green
+            port: { number: 8080 }
+          weight: 10
+          headers:                                  # 寫在這個 destination 上，不是規則上
+            response:
+              set: { x-app-track: "green" }
+              add:
+                Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # catch-all，一定放最後
+    - name: default
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+      timeout: 15s                              # 【修正】原本沒有 timeout
+```
+
+放量就是改 `split` 的兩個 `weight`（兩者都要寫，加起來 100），每改一次一個 commit。
+
+- **`x-app-track` 與 `Set-Cookie` 寫在各個 destination 自己的 `headers`。** 規則層級的 `headers.response`
+  套用到整條 route，兩色回來的回應會被貼上同一個值：分到新色的人拿到正式色的 cookie（下一個請求就換色），
+  `x-app-track` 也跟著說謊。每個 destination 的 cookie 顏色要等於它自己的 `subset`。
+- **兩色的 pin 都要有，而且排在 `split` 之前。** 少了 `pin-blue`（或排在 `split` 之後），已經分到正式色、
+  帶著 `epmm-track=blue` 的使用者每個請求都重新抽一次，抽到新色就落到沒有他 session 的 pod。
+- **DestinationRule 的 `consistentHash` 取代不了 pin。** 順序是 VS 的權重先替這個請求選 subset
+  （Envoy 裡每個 subset 是一個 cluster，依權重挑一個），挑定之後 DR 的 `consistentHash` 才在**那個 subset 裡面**
+  選 pod。`epmm-affinity` 影響不了前一步。
+- `to-green` 照舊：帶著 `epmm-track=blue` 的測試人員開 `?track=green`，仍然進新色並換掉 cookie。
+- 階段 2 沒有 `primary`，它的位置由 `split` 取代；`default` 仍指向正式色。
+
+> **殘餘風險（pin 擋不住的兩種換色）：**
+> 1. **進階段 2 之前就登入、瀏覽器裡沒有 `epmm-track` 的使用者。** 休息與階段 1 的 `primary` 不發這顆
+>    cookie，所以他們的下一個請求落到 `split`，依權重可能分到新色 —— 那一次等於重新登入。拿到 cookie
+>    之後才固定下來；拿到之前同時送出的多個請求也可能各自分到不同色。
+> 2. **cookie 的期限從發出時起算，pin 規則不重發。** 連續操作超過 `Max-Age`（8h）的使用者，cookie
+>    到期後的下一個請求回到 `split`，可能換色（跟 3.3 親和 cookie 的殘餘風險同一類）。
+
+#### 階段 2.9：排空
+
+```yaml
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app-routing
+  namespace: ea-pmc
+spec:
+  hosts:
+    - myapp.example.com           # 【修正】不再列內部 FQDN，理由見下方
+  gateways:
+    - istio-system/my-gateway     # 【修正】不含 mesh：只納管經 gateway 進來的流量
+  http:
+    # ===== 人工入口：?track=green → 新色，同時種下黏著 cookie =====
+    - name: to-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          queryParams:
+            track: { exact: green }
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green                       # 新色
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+          add:                                  # 一定是 add，不可寫在 set
+            Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== pin：帶著 cookie 的後續請求（JS、XHR、OIDC callback）留在新色 =====
+    - name: pin-green
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          headers:
+            cookie:
+              regex: "^(.*;\\s*)?epmm-track=green(\\s*;.*)?$"
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "green" }
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== pin：已經分到正式色的人留在正式色 =====
+    - name: pin-blue
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+          headers:
+            cookie:
+              regex: "^(.*;\\s*)?epmm-track=blue(\\s*;.*)?$"
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+      headers:
+        response:
+          set: { x-app-track: "blue" }
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # ===== 新使用者全部去新色；舊色的 destination 權重 0，但仍列在這裡 =====
+    - name: split
+      match:
+        - uri: { prefix: /gui_epmmFormQuery }
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+          weight: 0
+          headers:                                  # 寫在這個 destination 上，不是規則上
+            response:
+              set: { x-app-track: "blue" }
+              add:
+                Set-Cookie: "epmm-track=blue; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: green
+            port: { number: 8080 }
+          weight: 100
+          headers:                                  # 寫在這個 destination 上，不是規則上
+            response:
+              set: { x-app-track: "green" }
+              add:
+                Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+      timeout: 15s
+      retries:
+        attempts: 3
+        perTryTimeout: 4s
+        retryOn: "reset,connect-failure,refused-stream"
+
+    # catch-all，一定放最後
+    - name: default
+      route:
+        - destination:
+            host: pmc-epmmformquerygui-svc.ea-pmc.svc.cluster.local
+            subset: blue
+            port: { number: 8080 }
+      timeout: 15s                              # 【修正】原本沒有 timeout
+```
+
+跟階段 2 只差 `split` 的權重：新色 100、正式色 0。權重 0 的 destination 收不到流量，所以不會再發出
+`epmm-track=blue`。
+
+- **`pin-blue` 一定要留著。** 帶著 `epmm-track=blue` 的人在舊色還有 in-memory session；現在拿掉 pin，
+  他們的下一個請求全部落到 `split` → 100% 新色 → 當場被登出。
+- **至少等 `Max-Age`（28800 秒 ＝ `server.servlet.session.timeout` 8h）才進階段 3**，從 2.9 套用到叢集
+  那一刻起算：最後一顆 `epmm-track=blue` 最晚在那之前一刻發出，等滿之後瀏覽器都不再帶它。
+- 瀏覽器裡沒有 `epmm-track` 的舊色使用者（上面殘餘風險第 1 種）在 2.9 的下一個請求就進新色。
+- default 仍指向舊的正式色（`blue`）；它只接 `uri.prefix` 以外的請求。進階段 3 才改成 `green`。
+
+#### 回滾與設計理由
 
 回滾＝ `git revert` 回到休息狀態。舊的 `epmm-track` cookie 沒有任何規則比對，自然失效；
 原本在新色上的人會重新登入一次。
