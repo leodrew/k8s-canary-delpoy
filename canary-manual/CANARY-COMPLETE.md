@@ -1335,6 +1335,7 @@ hdr "$URL"                           # x-app-track: blue（流量沒有任何改
 `primary`、`default` 不動（仍指向 `blue`）。
 
 ```bash
+bash ../scripts/validate.sh
 git commit -am "release: 1.3.0 階段 1（?track=green 人工驗證）"
 git push
 ```
@@ -1350,7 +1351,8 @@ app 自己有發 cookie 的回應上（例如開始登入的那個 302），app 
 
 測試人員開 `https://myapp.example.com/gui_epmmFormQuery/?track=green`，**走完一次完整登入**
 （callback 不帶 `?track`，靠 `pin-green` 留在新色），再驗功能。F12 的 XHR／JS 回應都應該是
-`x-app-track: green`。外部 API 的注意事項見附錄 A.3。要回到舊版就清掉 `epmm-track` cookie。
+`x-app-track: green`。新版前端打的是**正式**的外部 API
+（第 10 章第 8 項），測試時的寫入是真的寫入。要回到舊版就清掉 `epmm-track` cookie。
 
 **進階段 2 的條件：** 驗證人員簽核；登入、登出、主要功能正常；`green` 的 log 沒有新的錯誤。
 簽核不通過 → 8.1。
@@ -1361,6 +1363,7 @@ app 自己有發 cookie 的回應上（例如開始登入的那個 302），app 
 （`blue` 90／`green` 10，兩個 destination 各自發自己那色的 cookie），`default` 仍指向 `blue`。
 
 ```bash
+bash ../scripts/validate.sh
 git commit -am "release: 1.3.0 階段 2（green 10%）"
 git push
 ```
@@ -1391,6 +1394,7 @@ sum(rate(istio_requests_total{destination_version="green",response_code=~"5.."}[
 `default` 仍指向 `blue`。
 
 ```bash
+bash ../scripts/validate.sh
 git commit -am "release: 1.3.0 階段 2.9（排空 blue）"
 git push
 ```
@@ -1411,6 +1415,7 @@ date                                         # 記下確認規則生效的時間
 都改成 `green`。`to-*`、`pin-*`、`split` 全部拿掉。
 
 ```bash
+bash ../scripts/validate.sh
 git commit -am "release: 1.3.0 階段 3（green 成為正式色）"
 git push
 ```

@@ -2,7 +2,8 @@
 # =============================================================================
 # ⚠ **已被 CANARY-COMPLETE.md 取代**（../CANARY-COMPLETE.md）。
 #   內容保留供對照，但發布與關閉流程一律以總集手冊第 5、8 章為準。
-#   這支腳本仍假設 stable／canary 名稱，blue／green 改名之後 status 在新命名下不可用。
+#   這支腳本仍假設 stable／canary 名稱，status 在新命名下不可用於發布判斷（它用 app label 查，
+#   列得出 -blue／-green，但 config-version 欄已不存在，也不顯示哪一色是正式色、x-app-track 是什麼）。
 #
 #   - promote / rollback / undo 已停用（執行只會印出原因並 exit 1，不跑任何 kubectl）：
 #     promote 與 rollback 都以「canary replicas → 0」收尾，還握著 canary cookie 的人
@@ -12,7 +13,7 @@
 #   - deploy / cleanup 行為沒有改，但它們仍假設 US-008 之前的版本化 ConfigMap
 #     （pmc-epmmformquery-config-<版本> ＋ config-version annotation）—— 跟現在 track-a 的
 #     固定名稱 -blue／-green ＋ config-hash 對不上，不要用；改照第 5 章用 git ＋ apply。
-#   - status 是唯讀的，但查的是改名前的物件名稱。verify 也沒有改，但它從叢集內直接打 Service，而 3.4 的
+#   - status 是唯讀的（限制見上）。verify 也沒有改，但它從叢集內直接打 Service，而 3.4 的
 #     VirtualService 不綁 mesh —— 內部呼叫本來就不套用 cookie 路由，結果不能證明 pilot 路由有效。
 #   這個停用由 scripts/validate.sh 的檢查 [15] 擋住被改回去。
 # =============================================================================
@@ -23,7 +24,7 @@
 #
 # 用法：
 #   ./canary.sh deploy 1.3.0     # 【過時】仍假設版本化 ConfigMap（見腳本開頭橫幅），不要用
-#   ./canary.sh status           # 【過時】仍假設 stable／canary 名稱，在新命名下不可用
+#   ./canary.sh status           # 【過時】不要拿來做發布判斷（見腳本開頭橫幅）
 #   ./canary.sh verify           # 驗證 cookie 路由（從叢集內打，見腳本開頭橫幅）
 #   ./canary.sh promote          # 【已停用】改照 CANARY-COMPLETE.md 第 5 章
 #   ./canary.sh rollback         # 【已停用】改照 CANARY-COMPLETE.md 8.1
