@@ -7,6 +7,7 @@
   - `tasks/bff-gateway-release-phases.excalidraw`：上線步驟（休息 → 1 → 2 → 2.9 → 3）× 三種情境。
   - `tasks/bff-gateway-interim-cookie.excalidraw`：過渡期 (b)，cookie 版的架構、上線階段 × 三種情境（§1.1）。
   - `tasks/bff-gateway-interim-header.excalidraw`：過渡期 (b′)，header 版的架構、上線階段、顏色交錯、pin／split 的完整路徑與 release 實例（§1.2–§1.4）。
+  - `tasks/bff-gateway-release-phases-interim-header.excalidraw`：過渡期 (b′) 的上線步驟（休息 → 1 → 2 → 2.9 → 3 → 收尾）× 三種情境、一列一個 commit（§1.5）。
 - **事實依據**
   - `canary-manual/CANARY-COMPLETE.md`：3.3、3.4、3.5.1、附錄 A／C。
   - BFF 原始碼 `dev/spring_oauth2_backend/backend`（唯讀）。
@@ -491,7 +492,7 @@ http:
 
 **要不要乾脆讓兩邊的顏色永遠對齊？** 不建議。對齊代表「只上後端」的那一輪 BFF 也要跟著換色，或者「只上 BFF」的那一輪後端也要跟著換；等於每一輪都變成 ③，失去分開發布的好處。用上面四格表加翻譯規則，比較便宜。
 
-**上線階段（BFF 的 VS 完全照 3.4；以 ②③ 為例）**
+**上線階段（BFF 的 VS 完全照 3.4；以 ②③ 為例）**：完整的階段表、三種情境的差別與一列一個 commit 的清單見 §1.5，下表是摘要。
 
 | 階段 | BFF 的 VS | API 的 VS | 結果 |
 |---|---|---|---|
@@ -748,6 +749,83 @@ spec:
 - 只上後端（②）時：第 3 步的 BFF green 用跟正式色相同的 image，其他步驟一樣。只上前端（①）時：跳過第 1、2、9 步，API 的 VS 整輪不動。
 - 每一步會碰到哪些不成對的窗口：第 2 步起是「開過整整一輪的分頁」；第 4–8 步的回滾是「新前端 ＋ 舊 API」；第 9 步是「觀察期後的舊頁面」。對策都在 §1.2「不成對的窗口」。
 
+### 1.5 (b′) 上線步驟 × 三種情境
+
+**(b′) 下，分流只在 BFF 的 VS 做。** BFF 的 VS 照 3.4 走完整套階段（一個階段一個 commit，跟 After §3 一樣）；API 的 VS（後端 repo）只在 ②③ 加一條 `bff-<BFF 新色>-to-api-<API 新色>`，觀察期後收回，① 整輪不動。
+- 後端的顏色 ＝ 頁面的顏色：頁面載入時從 user info 的 `x-app-track` 記下 `pageTrack`，interceptor 帶成 `x-track`，不經過 axios 的 URL 由 `withTrack()` 帶 `?x-track`（§1.2）。
+- 圖：`tasks/bff-gateway-release-phases-interim-header.excalidraw`。After 版見 §3。
+
+**一次性前提（第一次採用 (b′) 時做，之後每一輪都已經在）**
+- **後端先上：** API 兩色的 CORS 都加上 `Allow-Headers: x-track`、`Expose-Headers: x-api-track`，兩色一致（preflight 落在 `default`）。
+- **前端後上：** 共用模組（interceptor ＋ `withTrack()`）已在 BFF 的 image 裡，每個 axios instance 都掛上了。
+- 順序反過來的話，帶 `x-track` 的前端一上線，preflight 就會被 API 擋掉。
+
+**每一輪開工**
+- 照 §1.2「日常操作」第 1 條：先確認 API 的 VS **只有 `default`**、BFF 的 VS 只有 `primary`／`default`，再填四格表。
+- 兩邊的新色不同（例如前幾輪只上過後端）時，規則名稱跟 BFF 新色、`subset` 跟 API 新色，完整例子見 §1.4。下面的範例是兩邊新色相同的情況。
+
+**階段表**（範例：BFF、API 的正式色都是 blue，這一輪的新色都是 green。API 的 VS 那一欄只適用 ②③；① 整輪不動）
+
+| 階段（一個 commit） | BFF 的 VS（dev/k8s，3.4） | API 的 VS（後端 repo；②③） | 誰到哪裡（頁面色 → API 色） | 驗收 |
+|---|---|---|---|---|
+| 開工 | `primary`、`default` → blue | 只有 `default` → blue | 所有人 → BFF blue → API blue | 兩個 VS 都在休息狀態；四格表已填 |
+| 準備 | 不動；部署 BFF green（image 依情境，見下表；改 ConfigMap 要跑 `sync-config-hash.sh`） | **先**部署 API green、Ready，**再**單獨一個 commit 加 `bff-green-to-api-green`（header 或 query `x-track: green` → `subset: green`，回應 set `x-api-track: green`） | 新頁面都是 blue → `x-track: blue` → `default` → API blue。例外：開過上一輪的分頁帶的正是 green，從加上規則起打到 API green（§1.2「不成對的窗口」） | BFF green、API green 的 pod Ready；curl 帶 `x-track: green` → `x-api-track: green`，不帶 → `blue` |
+| 1 pilot | 加 `to-green`、`pin-green`；`primary`、`default` → blue | 不動 | pilot（`?track=green`）→ BFF green → API green（①：落到 `default` → API blue）；其他人 → blue → blue | pilot 的 user info 回 `x-app-track: green`；API 回應的 `x-api-track` ②③ 是 green、① 是 blue；Network 篩 API 網域，每個請求都帶 `x-track` 或 `?x-track` |
+| 2 分流 | `to-green`、`pin-green`、`pin-blue`、`split` 90/10 → 50/50（每一檔一個 commit；每個 destination add 自己顏色的 cookie）、`default` → blue | 不動 | 沒有 cookie 的新頁面依權重分色，之後由 pin 固定；頁面是哪一色，API 就是哪一色（①：API 都是 blue） | 依 `destination_version` 並排比兩色的 5xx 比例與 p95（②③ 也比 API） |
+| 2.9 排空 | 同 2，`split` 0/100；照 5.4 至少等 28800 秒 | **不動**（(b) 要在這裡改 `default`，(b′) 不用） | 新使用者全部 → green；帶 blue cookie 的人由 `pin-blue` 留在 blue → API blue | 同上 |
+| 3 完成 | `primary`、`default` → green，拿掉 to-／pin-／split | 不動 | 新頁面全部 → BFF green → API green（①：API blue）；還開著的 blue 頁面 → API blue，直到重新載入 | `x-app-track: green` 的比例到 100% |
+| 觀察期 | 不動；兩色的 Deployment 都保留 | 不動 | 同上 | 監控 |
+| 觀察期後收尾（②③） | — | 單獨一個 commit：`default` → green，同一個 commit 拿掉 `bff-green-to-api-green` | 所有人 → API green；還開著的 blue 舊頁面也打到 API green（舊前端 ＋ 新 API，靠相容） | curl 不帶 header → `x-api-track: green`；API 的 VS 只剩 `default`（下一輪的開工檢查靠它） |
+
+**回滾：看哪一邊壞**（細節與窗口見 §1.2「回滾」）
+- **新後端壞（②③）：** 先拿掉 API VS 的 `bff-green-to-api-green`（已經收尾的話，把 `default` 改回 blue），再照 8.1 一次 revert 這一輪的 BFF VS commit。② 的前端沒變，拿掉規則之後就全部回到舊 API；BFF 的 VS 照樣 revert，讓下一輪從休息開始。
+- **新前端壞（①③）：** 先 revert BFF 的 VS。③ 再改 API 的 VS（拿掉規則，或把 `default` 改回 blue）。① 的 API 整輪沒動，revert BFF 的 VS 就夠了。
+- 兩步之間是「新前端 ＋ 舊 API」的窗口（③），兩個 VS 在不同 repo，間隔要盡量短。
+
+**三種情境的差別**
+
+| | ① 只上前端 | ② 只上後端 | ③ 前後端都進版 |
+|---|---|---|---|
+| BFF green 的 image | 新版 | 與 blue 相同（不重 build） | 新版 |
+| API green | 不動 | 部署新版 | 部署新版 |
+| API 的 VS | 整輪不動（只有 `default`） | 準備時加 `bff-green-to-api-green`，觀察期後收回 | 同 ② |
+| 進階段 1 之前要確認 | BFF green 的 pod Ready | API green Ready **而且**規則已加。沒有規則：pilot 落到 `default`（舊 API），驗不到新後端；有規則但 API green 沒 Ready：空 subset → 503 | 同 ②，加上 BFF green 的 pod Ready |
+| pilot 驗的組合 | 新前端 ＋ 正式 API | 現行前端 ＋ 新 API | 新前端 ＋ 新 API（不成對的組合驗不到） |
+| pilot 驗收證據 | `x-app-track: green`；`x-api-track: blue`（API 正式色） | `x-app-track: green`；`x-api-track: green`（API 新色） | 同 ② |
+| 觀察期後 | API 不動 | `default` → green 並拿掉規則（**必要**：下一輪的開工檢查靠它） | 同 ② |
+| 回滾 | revert BFF VS | 先拿掉 API 的規則，再 revert BFF VS | 看哪一邊壞（上方） |
+| 後端要相容 | 沒有額外要求 | 前端沒變，沒有額外要求 | 新 API 相容上一版前端（觀察期後的舊頁面、開過整輪的分頁）；舊 API 要能承受新前端（回滾） |
+
+**一列一個 commit（以 ② 只上後端為例）**
+
+| # | 動作 | 改哪裡 | 驗收 | 壞了怎麼辦 |
+|---|---|---|---|---|
+| 0 | 開工：確認 API 的 VS 只剩 `default`，填四格表 | — | 有殘留的 `bff-*-to-api-*` → 先做完上一輪的收尾 | — |
+| 1 | 部署 API green（新版 image） | 後端 repo：API green 的 Deployment | Pod Ready；API 的 VS 還沒有規則指向 green | revert 這個 commit |
+| 2 | API 的 VS 加 `bff-green-to-api-green` | 後端 repo：API 的 VS，單獨一個 commit | curl 帶 `x-track: green` → `x-api-track: green`；不帶 → `blue` | 拿掉這個 commit |
+| 3 | 部署 BFF green（② 與 blue 相同的 image；③ 新版） | dev/k8s：`21-deployment-green.yaml` 的 image tag（改 ConfigMap 的話跑 `sync-config-hash.sh`） | Pod Ready；`validate.sh` ALL PASS | revert 這個 commit |
+| 4 | 階段 1 pilot：加 `to-green`、`pin-green` | dev/k8s：`30-virtualservice.yaml` | pilot 開 `?track=green`：`x-app-track: green`、`x-api-track: green` | 先拿掉第 2 步的規則，再 revert BFF 的 VS |
+| 5 | 階段 2：`split` 90/10 → 50/50，每一檔一個 commit | dev/k8s | 並排比 API blue／green 的 5xx 比例與 p95 | 同上 |
+| 6 | 階段 2.9：`split` 0/100，照 5.4 至少等 28800 秒 | dev/k8s | 同上 | 同上 |
+| 7 | 階段 3：`primary`、`default` → green | dev/k8s | `x-app-track: green` 的比例到 100% | 同上 |
+| 8 | 觀察期 | — | 監控；兩色的 Deployment 都保留 | 同上 |
+| 9 | API 收尾：`default` → green，同一個 commit 拿掉規則 | 後端 repo：API 的 VS | 不帶 header → `x-api-track: green`；API 的 VS 只剩 `default` | 把 `default` 改回 blue |
+| 10 | 下一輪：照第 0 步 | — | BFF、API 的正式色都是 green | — |
+
+- **① 只上前端：** 跳過第 1、2、9 步；第 3 步換新版 image；第 4 步驗收 `x-api-track: blue`（API 正式色）；回滾只要 revert BFF 的 VS。
+- **③ 前後端都進版：** 同 ②，第 3 步換新版 image；回滾看哪一邊壞（新前端壞：先 revert BFF 的 VS，再拿掉 API 的規則）。
+- **第 2 步一定在第 4 步之前。** 反過來的話，pilot 帶 `x-track: green` 沒有規則接，落到 `default`（舊 API）。
+- **兩邊新色不同時**照 §1.4，步驟一樣，只是規則名稱與 `subset` 不同。
+
+**跟 After（§3）的差別**
+
+| | (b′) | After |
+|---|---|---|
+| 後端的顏色從哪來 | 頁面的 `pageTrack`（前端帶 `x-track`） | BFF 那一色 ConfigMap 的 `track`（SCG 帶 `x-track`） |
+| 不經過 axios 的請求 | 要經過 `withTrack()` | 不需要（都經過 BFF） |
+| 不成對的窗口 | 回滾、觀察期後的舊頁面、開過整輪的分頁、漏掉 `withTrack()` 的請求（§1.2） | 回滾 |
+| 一樣的地方 | BFF 的 VS 照 3.4；API 的 VS 只在 ②③ 加一條、觀察期後收回；回滾看哪一邊壞 | 同左 |
+
 ## 2. After（目標）
 
 ### 2.1 流量路徑
@@ -915,6 +993,8 @@ spec:
 - API 自己回的 401（例如 aud 沒設好），SCG 改成 502、不帶標記。不然 BFF 的 session 明明有效，SPA 卻會無限 reload。
 
 ## 3. 上線步驟 × 三種情境
+
+(b′) 過渡期的版本見 §1.5。
 
 **After 架構下，分流只在 BFF 的 VS 做。** BFF 的 VS 照 3.4 走完整套階段；API 的 VS（後端 repo）只在 ②③ 加一條 `to-<API 新色>`、觀察期後收回，① 完全不動（§2.4）。
 - 後端的顏色由 BFF 那一色 ConfigMap 的 `track` 決定，透過 SCG 帶 `x-track` 給 API。
