@@ -8,6 +8,7 @@
   - `tasks/bff-gateway-interim-cookie.excalidraw`：過渡期 (b)，cookie 版的架構、上線階段 × 三種情境（§1.1）。
   - `tasks/bff-gateway-interim-header.excalidraw`：過渡期 (b′)，header 版的架構、上線階段、顏色交錯、pin／split 的完整路徑與 release 實例（§1.2–§1.4）。
   - `tasks/bff-gateway-release-phases-interim-header.excalidraw`：過渡期 (b′) 的上線步驟（休息 → 1 → 2 → 2.9 → 3 → 收尾）× 三種情境、一列一個 commit（§1.5）。
+  - `tasks/bff-cookie-expiry-cases.excalidraw`：`epmm-track` cookie 到期會怎樣：四個時鐘、按下按鈕之後的共同路徑、例外情況 A–G（§1.6）。
 - **事實依據**
   - `canary-manual/CANARY-COMPLETE.md`：3.3、3.4、3.5.1、附錄 A／C。
   - BFF 原始碼 `dev/spring_oauth2_backend/backend`（唯讀）。
@@ -824,7 +825,58 @@ spec:
 | 後端的顏色從哪來 | 頁面的 `pageTrack`（前端帶 `x-track`） | BFF 那一色 ConfigMap 的 `track`（SCG 帶 `x-track`） |
 | 不經過 axios 的請求 | 要經過 `withTrack()` | 不需要（都經過 BFF） |
 | 不成對的窗口 | 回滾、觀察期後的舊頁面、開過整輪的分頁、漏掉 `withTrack()` 的請求（§1.2） | 回滾 |
+| cookie 到期（8h） | 401 → 重新載入 → 靜默登入；階段 2／2.9 可能換色（§1.6） | 同左（BFF 的 VS 一樣） |
 | 一樣的地方 | BFF 的 VS 照 3.4；API 的 VS 只在 ②③ 加一條、觀察期後收回；回滾看哪一邊壞 | 同左 |
+
+### 1.6 `epmm-track` cookie 到期會怎樣（例外情況）
+
+- 圖：`tasks/bff-cookie-expiry-cases.excalidraw`。
+- 這一節講的是 BFF 的 VS 種的 `epmm-track`（3.4），(b) 的 `epmm-track-prd` 放在最後一小段。
+- 一句話：**cookie 到期本身不報錯，它只決定使用者下一個請求被送到哪一色。** 使用者真正感覺得到的，是那一刻 session 還在不在。
+
+**四個時鐘（照時間順序）**
+
+| 時鐘 | 長度 | 從什麼時候算 | 會不會因為使用者還在操作而延長 | 來源 |
+|---|---|---|---|---|
+| `epmm-track` 的 `Max-Age` | 28800 秒（8h） | VS 發出 `Set-Cookie` 的那一刻 | **不會**：pin 規則不重發 | 3.4 |
+| `epmm-affinity`（DR 親和 cookie）的 `ttl` | 28800s（8h） | Envoy 產生它的那一刻 | **不會**：請求帶著它就不重發 | 3.3 |
+| servlet session timeout | 8h | 最後一個請求 | **會**：這是「閒置」上限 | 3.5 |
+| Keycloak SSO Session Idle／Max | 10h／12–14h | Idle：最後一次活動；Max：登入那一刻 | Idle 會，Max 不會 | 後端 repo `docs/keycloak-realm-checklist.md` |
+
+所以 idle 超過 8 小時回來時，前三個通常**同時**已經沒了；連續操作超過 8 小時的人則是 cookie 到期、session 還活著。
+
+**按下按鈕之後的共同路徑**
+
+1. 按鈕送出 XHR 到 BFF 的 `/rs/**`，請求裡沒有 `epmm-track`，`pin-green`／`pin-blue` 都比對不到，落到哪一條規則看**當下**的階段（下表）。
+2. 落到的那一色、那一個 pod 上**沒有他的 session**（閒置過期；或換了色、換了 pod）→ BFF 對 `/rs/**` 回 **401**（`HttpStatusEntryPoint`，不是 302，見後端 repo `SecurityConfig`）。
+3. SPA 收到 401 → 整頁導回目前網址（`window.location.assign(location.href)`，後端 repo `docs/auth-workflow.md`）→ 302 到 Keycloak：
+   - SSO 還活著（10h 內）→ `prompt=none` 靜默登入，使用者只看到一下跳轉。
+   - SSO 已過期或碰到 Max → 出現登入畫面。
+4. 頁面重新載入，拿到這一色的 `index.html`；user info 的 `x-app-track` 重新設定 `pageTrack`（(b′)），之後的 `x-track` 跟著新頁面色。
+5. **代價：** 還沒存的表單內容會不見。前端沒照 401 約定實作的話，按鈕只會報錯、不會重新登入。
+
+**例外情況**
+
+| # | 情況 | 當下階段 | 沒有 cookie 的請求落到 | 結果 | 使用者看到 |
+|---|---|---|---|---|---|
+| A | idle 超過 8h | 休息、階段 1、階段 3 | `primary`／`default` | 正式色；session 已過期 → 401 | 靜默重新登入（10h 內） |
+| B | idle 超過 8h | 階段 2、2.9 | `split` 重抽，種下抽到那一色的 cookie | **可能換色**；session 已過期 → 401 | 靜默重新登入，之後在新的顏色 |
+| C | idle 期間已經進到階段 3 | 階段 3 | `default` | 新的正式色；頁面重新載入後前後端成對 | 靜默重新登入，拿到新版頁面 |
+| D | 階段 1 的 pilot | 階段 1 | XHR 不帶 `?track=green`，`to-green` 比對不到 → `primary` | **掉回正式色（blue）** | 靜默重新登入，但已經不在 green；要重新開一次 `?track=green` |
+| E | **連續操作**超過 8h（session 還活著） | 階段 2、2.9 | `split` 重抽 | 換色就落到沒有 session 的 pod → 401 | 「被登出一下又回來」（3.4 殘餘風險第 2 點） |
+| F | 連續操作超過 8h | 其他階段 | 同一色 | 但 `epmm-affinity` 也到期 → 可能換到同色另一個 pod → 401 | 同上（3.3 殘餘風險） |
+| G | 回來時超過 SSO Idle 10h，或碰到 SSO Max | 任何階段 | 同 A–F | 401 → Keycloak 要求輸入帳密 | 登入畫面 |
+
+**(b) 與 (b′) 在這件事上的差別**
+
+- **(b′)：** API 的顏色跟著 `pageTrack`。頁面沒重新載入之前，`pageTrack` 不變，按鈕打 API 的請求照舊色走（就算 BFF 那邊已經換色）；401 → 重新載入之後才跟著新的頁面色。
+- **(b)：** API 也靠 cookie（`epmm-track-prd`，同樣 `Max-Age=28800`）。到期後打 API 的請求沒有 cookie → 落到 API 的 `default`（API 正式色）；在頁面重新載入之前，可能是「BFF 舊色頁面 ＋ API 正式色」（§1.1「不成對的時間窗」）。
+
+**對發布流程的意義**
+
+- **2.9 至少等 28800 秒才進階段 3**，就是在等所有帶 blue cookie 的人自然過期；等滿之後 `pin-blue` 不再留人，拿掉它不會讓任何人換色（3.4、5.4）。
+- A–F 都靠「401 → 整頁重新載入 → 靜默登入」收回來，所以前端的 401 處理是必要項目（現在的約定見後端 repo `docs/auth-workflow.md`；After 版加上標記 header、避免無限 reload，見 §2.7、§8）。
+- E、F 的根本解是 Spring Session ＋ Redis（session 不再綁 pod），不在這次範圍。
 
 ## 2. After（目標）
 
