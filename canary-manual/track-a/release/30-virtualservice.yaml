@@ -71,6 +71,8 @@ spec:
       headers:
         response:
           set:
+            # 這是 response header，不是 cookie。session cookie（__Host-JSESSIONID）
+            # 由 app 自己發，VS 不碰（CANARY-COMPLETE.md 3.4「回應裡的 header 各由誰負責」）。
             # 在瀏覽器 F12 的 Network 分頁用它確認請求落在哪一色。值要等於上面的
             # subset，寫錯的話驗收的關鍵證據會說謊。
             x-app-track: "blue"

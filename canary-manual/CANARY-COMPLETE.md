@@ -317,7 +317,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "blue" }      # 值要等於這條 route 的 subset
+          set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -361,7 +361,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
           add:                                  # 一定是 add，不可寫在 set
             Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
       timeout: 15s
@@ -384,7 +384,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -402,7 +402,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "blue" }      # 值要等於這條 route 的 subset
+          set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -429,6 +429,19 @@ callback 卻落到正式色，`state` 對不上 → **登入必定失敗**。`pi
 `Cookie` header 裡還有別顆 cookie 時照樣比對得到，同時要求這顆的前後是 `;` 邊界：整組拿掉的話
 `a=1; epmm-track=green` 這種請求比對不到（pin 失效）；換成寬鬆的 `.*`，`xepmm-track=green`、
 `epmm-track=greenx` 又會被當成這顆 cookie。validate.sh 要求 regex 就是範本的形式（只換顏色）。
+
+**回應裡的 header 各由誰負責。** `headers.response.set` 和 `add` 是 Envoy 對**回應 header** 的兩種寫法：
+`set` 會蓋掉同名的 header，`add` 則是再多加一行。它們不是「設定 cookie」的指令，只有 header 名稱是
+`Set-Cookie` 時才跟 cookie 有關。
+
+| 回應 header | 誰發的 | 用途 |
+|---|---|---|
+| `x-app-track: <色>`（寫在 `set`） | VS | 除錯用，**不是 cookie**。在 F12 看這個請求落在哪一色，值要等於該 route 的 `subset` |
+| `Set-Cookie: epmm-track=<色>; …`（寫在 `add`） | VS | VS **只會發這一顆 cookie**，pin 規則靠它決定要送去哪一色 |
+| `Set-Cookie: __Host-JSESSIONID=…`、`XSRF-TOKEN` 等 | Spring（app） | session 與 CSRF。VS 不碰這些 cookie，也**不需要補發**。app 在哪一色的 pod 建立 session，就由那個 pod 發 |
+
+同一個回應裡可以有好幾行 `Set-Cookie`，瀏覽器會把每一行各自存成一顆 cookie。
+所以 `epmm-track` 用 `add` 加上去之後，app 的 `__Host-JSESSIONID` 仍然原封不動。
 
 **`Set-Cookie` 一律寫在 `headers.response.add`，不可寫在 `set`。** Istio 對 `set` 的說明是
 *"Overwrite the headers specified by key with the given values"*：app 回應裡的 session cookie 會被蓋掉，
@@ -469,7 +482,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
           add:                                  # 一定是 add，不可寫在 set
             Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
       timeout: 15s
@@ -492,7 +505,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -513,7 +526,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "blue" }
+          set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -532,7 +545,7 @@ spec:
           weight: 90
           headers:                                  # 寫在這個 destination 上，不是規則上
             response:
-              set: { x-app-track: "blue" }
+              set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
               add:
                 Set-Cookie: "epmm-track=blue; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
         - destination:
@@ -542,7 +555,7 @@ spec:
           weight: 10
           headers:                                  # 寫在這個 destination 上，不是規則上
             response:
-              set: { x-app-track: "green" }
+              set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
               add:
                 Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
       timeout: 15s
@@ -608,7 +621,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
           add:                                  # 一定是 add，不可寫在 set
             Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
       timeout: 15s
@@ -631,7 +644,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "green" }
+          set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -652,7 +665,7 @@ spec:
             port: { number: 8080 }
       headers:
         response:
-          set: { x-app-track: "blue" }
+          set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
       timeout: 15s
       retries:
         attempts: 3
@@ -671,7 +684,7 @@ spec:
           weight: 0
           headers:                                  # 寫在這個 destination 上，不是規則上
             response:
-              set: { x-app-track: "blue" }
+              set: { x-app-track: "blue" }  # 除錯 header，不是 cookie；值要等於 subset
               add:
                 Set-Cookie: "epmm-track=blue; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
         - destination:
@@ -681,7 +694,7 @@ spec:
           weight: 100
           headers:                                  # 寫在這個 destination 上，不是規則上
             response:
-              set: { x-app-track: "green" }
+              set: { x-app-track: "green" }  # 除錯 header，不是 cookie；值要等於 subset
               add:
                 Set-Cookie: "epmm-track=green; Path=/gui_epmmFormQuery; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
       timeout: 15s
